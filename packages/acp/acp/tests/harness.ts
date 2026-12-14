@@ -10,6 +10,8 @@ import {
   methods,
   ndJsonStream,
   type Agent as AcpAgent,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
   type PromptRequest,
   type PromptResponse,
   type RequestPermissionRequest,
@@ -26,9 +28,30 @@ import { type GenerateOptions, LlmAdapter, type ReasoningEffortId, type LlmResol
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionQueryEngine, {
+  type SessionEventSearchPage,
+  type SessionSearchHit,
+  type SessionSearchPage,
+} from '@deepseek-ai/dsh-session-query'
+import SessionProjectionCache from '@deepseek-ai/dsh-session-projection-cache'
+import SessionTitle from '@deepseek-ai/dsh-session-title'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import * as AcpPlugin from '../src/index.ts'
 import type { AcpConfig } from '../src/index.ts'
+
+/** Query engine reduced to the list-metadata unit the ACP listing reads; searches are never issued. */
+class ListingQueryEngine extends SessionQueryEngine {
+  override searchSessions(): Promise<SessionSearchPage<SessionSearchHit>> {
+    return Promise.reject(new Error('ACP listing tests never search sessions'))
+  }
+
+  override searchEvents(): Promise<SessionEventSearchPage> {
+    return Promise.reject(new Error('ACP listing tests never search events'))
+  }
+}
 
 /** Scripted adapter for protocol tests. */
 class MockAdapter extends LlmAdapter {
@@ -190,6 +213,7 @@ interface BridgeClient {
   newSession: NonNullable<AcpAgent['newSession']>
   listSessions: NonNullable<AcpAgent['listSessions']>
   resumeSession: NonNullable<AcpAgent['resumeSession']>
+  loadSession: (params: LoadSessionRequest, options?: SendRequestOptions) => Promise<LoadSessionResponse>
   closeSession: NonNullable<AcpAgent['closeSession']>
   setSessionConfigOption: NonNullable<AcpAgent['setSessionConfigOption']>
   prompt: (params: PromptRequest, options?: SendRequestOptions) => Promise<PromptResponse>
@@ -203,6 +227,8 @@ export interface BridgeHarness {
   attachments: MemoryAttachmentStore | undefined
   updates: CapturedUpdate[]
   sessionUpdates: { sessionId: string; update: CapturedUpdate }[]
+  /** Every `session/update` notification with its params, so tests can inspect `_meta`. */
+  notifications: SessionNotification[]
   permissionRequests: RequestPermissionRequest[]
   persistenceRoot: string
   onPermission: (request: RequestPermissionRequest) => RequestPermissionResponse
@@ -227,15 +253,33 @@ export async function makeBridgeHarness(options: {
   imageCapable?: boolean
   attachments?: boolean
   persistenceRoot?: string
+  /**
+   * Mount the projection cache, title service, and list-metadata unit the way `dsh-base` does,
+   * so `session/list` can read cached titles. `true` owns a temporary storage root; a string is a
+   * caller-owned storage root a later harness can share to observe persisted cache rows.
+   */
+  projectionCache?: boolean | string
 } = {}): Promise<BridgeHarness> {
   const adapter = new MockAdapter(options.script ?? [], options.imageCapable === true)
   const ctx = new Context()
   const ownsPersistenceRoot = options.persistenceRoot === undefined
   const persistenceRoot = options.persistenceRoot ?? await mkdtemp(join(tmpdir(), 'dsh-acp-test-'))
+  const ownsStorageRoot = options.projectionCache === true
+  let storageRoot: string | undefined
+  if (ownsStorageRoot) storageRoot = await mkdtemp(join(tmpdir(), 'dsh-acp-storage-'))
+  else if (typeof options.projectionCache === 'string') storageRoot = options.projectionCache
   await mountAgentLoopTestDependencies(ctx, { systemPrompt: { personaPrefix: options.persona ?? '' } })
   await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot, compression: 'none' })
   await ctx.plugin(TokenMeter)
   if (options.attachments !== false) await ctx.plugin(MemoryAttachmentStore)
+  if (storageRoot !== undefined) {
+    await ctx.plugin(Storage)
+    await ctx.plugin(StorageJson, { root: storageRoot })
+    await ctx.plugin(StorageDomain, { backend: 'json' })
+    await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 200, writeIntervalMs: 5000 })
+    await ctx.plugin(SessionTitle, { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: 80 })
+    await ctx.plugin(ListingQueryEngine)
+  }
   const loopFiber = await ctx.plugin(AgentLoop, {})
   const primaryAdapter = ctx.llm.registerAdapter(['mock'], adapter)
 
@@ -250,6 +294,7 @@ export async function makeBridgeHarness(options: {
 
   const updates: CapturedUpdate[] = []
   const sessionUpdates: { sessionId: string; update: CapturedUpdate }[] = []
+  const notifications: SessionNotification[] = []
   const permissionRequests: RequestPermissionRequest[] = []
   const harness: BridgeHarness = {
     ctx,
@@ -257,6 +302,7 @@ export async function makeBridgeHarness(options: {
     attachments: ctx.get('attachments') as MemoryAttachmentStore | undefined,
     updates,
     sessionUpdates,
+    notifications,
     permissionRequests,
     persistenceRoot,
     onPermission: () => ({ outcome: { outcome: 'cancelled' } }),
@@ -271,6 +317,7 @@ export async function makeBridgeHarness(options: {
     dispose: async () => {
       await ctx.fiber.dispose()
       if (ownsPersistenceRoot) await rm(persistenceRoot, { recursive: true, force: true })
+      if (ownsStorageRoot && storageRoot !== undefined) await rm(storageRoot, { recursive: true, force: true })
     },
   }
 
@@ -278,6 +325,7 @@ export async function makeBridgeHarness(options: {
     .onNotification(methods.client.session.update, ({ params }) => {
       updates.push(params.update)
       sessionUpdates.push({ sessionId: params.sessionId, update: params.update })
+      notifications.push(params)
       if (harness.onSessionUpdateError !== undefined) return Promise.reject(new Error('client update rejected'))
       return Promise.resolve()
     })
@@ -302,6 +350,7 @@ export async function makeBridgeHarness(options: {
     newSession: params => client.request(methods.agent.session.new, params),
     listSessions: params => client.request(methods.agent.session.list, params),
     resumeSession: params => client.request(methods.agent.session.resume, params),
+    loadSession: (params, options) => client.request(methods.agent.session.load, params, options),
     closeSession: params => client.request(methods.agent.session.close, params),
     setSessionConfigOption: params => client.request(methods.agent.session.setConfigOption, params),
     prompt: (params, options) => client.request(methods.agent.session.prompt, params, options),

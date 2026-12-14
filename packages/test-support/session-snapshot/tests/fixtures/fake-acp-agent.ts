@@ -227,6 +227,21 @@ function handleFrame(frame: Record<string, unknown>): void {
         respond(parked, { stopReason: 'cancelled' })
       }
       return
+    case 'session/close':
+      respond(id as number | string, {})
+      return
+    case 'session/load':
+      // The real bridge answers only after its replay drained; mirror that ordering.
+      send({
+        method: 'session/update',
+        params: {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'replayed prompt' } },
+          _meta: { isReplay: true },
+        },
+      })
+      respond(id as number | string, { configOptions: [] })
+      return
     default:
       // Unknown method: a notification is ignored; a request gets an error so
       // the SDK never waits forever on a frame this fake doesn't model.

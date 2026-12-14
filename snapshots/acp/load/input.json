@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "op": "initialize" },
+    { "op": "newSession" },
+    {
+      "op": "prompt",
+      "text": "Read notes.txt with the read tool, then reply with exactly the number it contains."
+    },
+    { "op": "closeSession" },
+    { "op": "loadSession" }
+  ]
+}

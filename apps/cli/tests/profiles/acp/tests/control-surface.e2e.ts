@@ -1,6 +1,6 @@
 /** Generic keyless ACP v1 automation-control conformance over the real dsh profile. */
 
-import { mkdtemp, rm } from 'node:fs/promises'
+import { glob, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -36,8 +36,20 @@ function selectValue(
   return selected.value
 }
 
+/** Event types of the one persisted session log, read from disk without the ACP bridge. */
+async function persistedEventTypes(root: string): Promise<string[]> {
+  let file: string | undefined
+  for await (const candidate of glob(join(root, '**', 'session.v4.jsonl'))) file = candidate
+  if (file === undefined) throw new Error(`no persisted session log under ${root}`)
+  return (await readFile(file, 'utf8')).split('\n').filter(Boolean).map((line) => {
+    const record = JSON.parse(line) as { type?: unknown }
+    if (typeof record.type !== 'string') throw new Error(`persisted record without a type: ${line}`)
+    return record.type
+  })
+}
+
 describe('standard ACP v1 control surface', () => {
-  it('selects, mounts MCP, closes, restarts, resumes, and cancels through the SDK only', async () => {
+  it('selects, mounts MCP, closes, restarts, loads, resumes, and cancels through the SDK only', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-acp-control-'))
     const persistenceRoot = join(cwd, '.sessions')
     const env = { DSH_CONFORMANCE_PERSISTENCE_ROOT: persistenceRoot, DSH_TELEMETRY_DISABLED: '1' }
@@ -52,6 +64,7 @@ describe('standard ACP v1 control surface', () => {
         clientCapabilities: { _meta: { ignored: true } },
       })
       expect(initialized.agentCapabilities).toEqual({
+        loadSession: true,
         mcpCapabilities: { http: true },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { close: {}, list: {}, resume: {} },
@@ -89,6 +102,7 @@ describe('standard ACP v1 control surface', () => {
       }))
       const message = first.updates.find(update => update.sessionUpdate === 'agent_message_chunk')
       expect(message !== undefined && 'messageId' in message && typeof message.messageId === 'string').toBe(true)
+      expect(first.notifications.every(notification => notification._meta?.isReplay !== true)).toBe(true)
       await first.client.closeSession({ sessionId: created.sessionId })
       await first.close()
       first = undefined
@@ -96,10 +110,45 @@ describe('standard ACP v1 control surface', () => {
       second = launchAcpTestAgent({ agent, cwd, env })
       await second.spawned
       await second.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
-      await expect(second.client.listSessions({ cwd })).resolves.toEqual({
-        sessions: [{ sessionId: created.sessionId, cwd }],
+      // The shipped profile mounts the projection cache and title service: the row carries the
+      // deterministic fallback title and an ISO 8601 activity time beside the identity fields.
+      const listed = await second.client.listSessions({ cwd })
+      expect(listed.sessions).toHaveLength(1)
+      expect(listed.sessions[0]).toMatchObject({
+        sessionId: created.sessionId,
+        cwd,
+        title: 'exercise the attached server',
       })
+      expect(listed.sessions[0]?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      // A new process loads the closed session: the replay rebuilds the first process's
+      // turn in log order, marks every update as history, and appends nothing but the restore marker.
+      const persistedBeforeLoad = await persistedEventTypes(persistenceRoot)
+      const loaded = await second.client.loadSession({ sessionId: created.sessionId, cwd, mcpServers: [] })
+      expect(Array.isArray(loaded.configOptions)).toBe(true)
+      expect(second.updates.map(update => update.sessionUpdate)).toEqual([
+        'user_message_chunk',
+        'agent_thought_chunk',
+        'tool_call',
+        'tool_call_update',
+        'agent_message_chunk',
+      ])
+      expect(second.notifications.every(notification => notification._meta?.isReplay === true)).toBe(true)
+      expect(second.updates[0]).toMatchObject({
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: 'exercise the attached server' },
+      })
+      expect(second.updates[3]).toMatchObject({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'control-add',
+        status: 'completed',
+        rawInput: { a: 2, b: 3 },
+        content: [{ type: 'content', content: { type: 'text', text: '5' } }],
+      })
+      expect(await persistedEventTypes(persistenceRoot)).toEqual([...persistedBeforeLoad, 'session/end-seed'])
+      await second.client.closeSession({ sessionId: created.sessionId })
+
       await second.client.resumeSession({ sessionId: created.sessionId, cwd, mcpServers })
+      const liveBeforePrompt = second.updates.length
       const toolFinished = second.waitForUpdate(update => (
         update.sessionUpdate === 'tool_call_update' && update.toolCallId === 'control-cancel-add'
       ))
@@ -110,10 +159,12 @@ describe('standard ACP v1 control surface', () => {
       await toolFinished
       await second.client.cancel({ sessionId: created.sessionId })
       await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' })
+      // The resumed turn's live output carries no replay marker.
+      expect(second.notifications.slice(liveBeforePrompt).some(notification => notification._meta?.isReplay === true)).toBe(false)
       await second.client.closeSession({ sessionId: created.sessionId })
     } finally {
       await Promise.allSettled([first?.close(), second?.close()].filter((value): value is Promise<void> => value !== undefined))
       await rm(cwd, { recursive: true, force: true })
     }
-  }, 30_000)
+  }, 45_000)
 })

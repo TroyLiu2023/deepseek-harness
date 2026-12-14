@@ -53,6 +53,7 @@ describe('automation-only ACP bridge', () => {
       protocolVersion: PROTOCOL_VERSION,
       agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' },
       agentCapabilities: {
+        loadSession: true,
         mcpCapabilities: { http: true },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { close: {}, list: {}, resume: {} },
@@ -217,7 +218,7 @@ describe('automation-only ACP bridge', () => {
 
     await harness.client.closeSession({ sessionId: created.sessionId })
 
-    await expect(harness.client.listSessions({})).resolves.toEqual({
+    await expect(harness.client.listSessions({})).resolves.toMatchObject({
       sessions: [{ sessionId: created.sessionId, cwd: process.cwd() }],
     })
     await expect(harness.client.resumeSession({ sessionId: created.sessionId, cwd: process.cwd() }))
@@ -378,7 +379,7 @@ describe('automation-only ACP bridge', () => {
     await harness.client.prompt({ sessionId: created.sessionId, prompt: [{ type: 'text', text: 'persist me' }] })
     await harness.client.closeSession({ sessionId: created.sessionId })
 
-    await expect(harness.client.listSessions({})).resolves.toEqual({
+    await expect(harness.client.listSessions({})).resolves.toMatchObject({
       sessions: [{ sessionId: created.sessionId, cwd: process.cwd() }],
     })
   })
@@ -445,7 +446,7 @@ describe('automation-only ACP bridge', () => {
       : undefined))
 
     await expect(harness.client.listSessions({ cwd: 'relative' })).rejects.toThrow(/absolute path/)
-    await expect(harness.client.listSessions({ cwd: '/missing/filter' })).resolves.toEqual({
+    await expect(harness.client.listSessions({ cwd: '/missing/filter' })).resolves.toMatchObject({
       sessions: [
         { sessionId: 'fork', cwd: '/missing/filter' },
         { sessionId: 'valid-a', cwd: '/missing/filter' },
@@ -549,7 +550,7 @@ describe('automation-only ACP bridge', () => {
 
       harness = await makeBridgeHarness({ persistenceRoot, script: [textResponse('after restart')] })
       await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
-      await expect(harness.client.listSessions({})).resolves.toEqual({
+      await expect(harness.client.listSessions({})).resolves.toMatchObject({
         sessions: [{ sessionId: created.sessionId, cwd: process.cwd() }],
       })
       await harness.client.resumeSession({ sessionId: created.sessionId, cwd: process.cwd(), mcpServers: [] })

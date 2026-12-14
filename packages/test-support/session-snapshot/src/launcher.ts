@@ -24,6 +24,8 @@ import {
   type InitializeResponse,
   type ListSessionsRequest,
   type ListSessionsResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
   type NewSessionRequest,
   type NewSessionResponse,
   type PromptRequest,
@@ -83,6 +85,7 @@ export interface AcpTestClient {
   newSession: (params: NewSessionRequest) => Promise<NewSessionResponse>
   listSessions: (params: ListSessionsRequest) => Promise<ListSessionsResponse>
   resumeSession: (params: ResumeSessionRequest) => Promise<ResumeSessionResponse>
+  loadSession: (params: LoadSessionRequest) => Promise<LoadSessionResponse>
   closeSession: (params: CloseSessionRequest) => Promise<CloseSessionResponse>
   setSessionConfigOption: (params: SetSessionConfigOptionRequest) => Promise<SetSessionConfigOptionResponse>
   prompt: (params: PromptRequest) => Promise<PromptResponse>
@@ -99,6 +102,8 @@ export interface LaunchedAcpTestAgent {
   client: AcpTestClient
   /** Session updates in receive order. */
   updates: SessionNotification['update'][]
+  /** Every `session/update` notification with its params, so tests can inspect `_meta`. */
+  notifications: SessionNotification[]
   /** Decode all stdout bytes captured so far. */
   rawStdout(): string
   /** Decode all stderr chunks captured so far. */
@@ -164,6 +169,7 @@ export function launchAcpTestAgent(options: AcpTestLaunchOptions): LaunchedAcpTe
   const rawBuffers: Buffer[] = []
   const passthrough = new Readable({ read() {} })
   const updates: SessionNotification['update'][] = []
+  const notifications: SessionNotification[] = []
   const updateWaiters: {
     match: (update: SessionNotification['update']) => boolean
     resolve: (update: SessionNotification['update']) => void
@@ -200,6 +206,7 @@ export function launchAcpTestAgent(options: AcpTestLaunchOptions): LaunchedAcpTe
     .onNotification(methods.client.session.update, ({ params }) => {
       return trackClientCallback(() => {
         updates.push(params.update)
+        notifications.push(params)
         for (let index = updateWaiters.length - 1; index >= 0; index--) {
           const waiter = updateWaiters[index]
           /* v8 ignore next 1 -- index is bounded by the array length */
@@ -232,6 +239,8 @@ export function launchAcpTestAgent(options: AcpTestLaunchOptions): LaunchedAcpTe
     /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
     resumeSession: params => context.request(methods.agent.session.resume, params),
     /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
+    loadSession: params => context.request(methods.agent.session.load, params),
+    /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
     closeSession: params => context.request(methods.agent.session.close, params),
     /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
     setSessionConfigOption: params => context.request(methods.agent.session.setConfigOption, params),
@@ -262,6 +271,7 @@ export function launchAcpTestAgent(options: AcpTestLaunchOptions): LaunchedAcpTe
     spawned,
     client,
     updates,
+    notifications,
     rawStdout: () => Buffer.concat(rawBuffers).toString('utf8'),
     stderr: () => stderrChunks.join(''),
     waitForUpdate(match): Promise<SessionNotification['update']> {

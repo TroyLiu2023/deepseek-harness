@@ -33,9 +33,9 @@ The shipped row creates sessions with `deepseek-official` and `deepseek-v4-flash
 <a id="standard-automation-workflow"></a>
 ## Standard automation workflow
 
-An ACP v1 SDK client initializes `dsh --profile acp`, creates a session with an absolute `cwd` and optional standard stdio/HTTP MCP declarations, chooses an advertised `model` or `reasoning_effort`, prompts while observing standard semantic updates, then calls `session/close`. Another process can use `session/list` and `session/resume` against the same profile persistence root; resume reconnects the MCP declarations supplied by that request and does not replay history.
+An ACP v1 SDK client initializes `dsh --profile acp`, creates a session with an absolute `cwd` and optional standard stdio/HTTP MCP declarations, chooses an advertised `model` or `reasoning_effort`, prompts while observing standard semantic updates, then calls `session/close`. Another process can use `session/list` and `session/resume` against the same profile persistence root; resume reconnects the MCP declarations supplied by that request and does not replay history. `session/load` resumes the same way and then replays the stored transcript as `session/update` notifications marked `_meta.isReplay: true`, so a client that lists and imports native sessions receives their history before the response; a later prompt continues on the loaded context without repeating the replayed updates.
 
-The complete supported method matrix, MCP trust model, update mapping, and stop reasons live in the [`dsh-acp` protocol contract](../../acp/acp/README.md#standard-acp-v1-surface). This profile adds no private method, capability, `_meta`, environment variable, or transport field. The keyless control-surface conformance test drives the real profile through the public ACP SDK.
+The complete supported method matrix, MCP trust model, update mapping, and stop reasons live in the [`dsh-acp` protocol contract](../../acp/acp/README.md#standard-acp-v1-surface). This profile adds no private method, capability, environment variable, or transport field; the replay marker `_meta.isReplay: true` is the only `_meta` key it emits. The keyless control-surface conformance test drives the real profile through the public ACP SDK.
 
 <a id="model-experience"></a>
 ## Model Experience

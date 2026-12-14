@@ -19,7 +19,7 @@ import { AcpContentError, admitAcpPrompt } from './content.ts'
 import { turnEndToStopReason } from './codec.ts'
 import { mountAcpMcpServers } from './mcp.ts'
 import { AcpModelControl } from './model-control.ts'
-import { assistantUpdates, toolCallUpdate, toolResultUpdate } from './updates.ts'
+import { assistantUpdates, REPLAY_META, replayTranscript, toolCallUpdate, toolResultUpdate } from './updates.ts'
 
 /** Subagent completion and teardown without depending on the subagent package. */
 interface SubagentLifecycle {
@@ -408,6 +408,27 @@ export class AcpSession {
   /** Await every update queued before this call. */
   drainUpdates(): Promise<void> {
     return this.outputTail
+  }
+
+  /**
+   * Replay one stored transcript as standard updates behind already queued output.
+   * Every notification carries `_meta.isReplay: true`. Replay appends nothing to the log
+   * and starts no model or tool work. A conversion failure rejects after the updates
+   * already delivered; an aborted signal stops the replay before its next notification.
+   * @param events - contiguous stored events in sequence order.
+   * @param signal - JSON-RPC request cancellation signal.
+   */
+  replayHistory(events: readonly SessionEvent[], signal?: AbortSignal): Promise<void> {
+    this.assertActive()
+    return replayTranscript(this.ctx, events, (update) => {
+      const delivery = this.outputTail.then(() => {
+        signal?.throwIfAborted()
+        return this.notify({ sessionId: this.agent.session.id, update, _meta: REPLAY_META })
+      })
+      // The caller owns replay failure; the tail stays settled so later deliveries still run.
+      this.outputTail = delivery.then(() => undefined, () => undefined)
+      return delivery
+    })
   }
 
   /**

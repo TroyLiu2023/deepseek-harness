@@ -48,7 +48,16 @@
       "path": "../../session/session-persistence"
     },
     {
+      "path": "../../session-query/session-query"
+    },
+    {
       "path": "../../interaction/user-approval"
+    },
+    {
+      "path": "../../session/session-projection"
+    },
+    {
+      "path": "../../session/session-title"
     }
   ]
 }

@@ -79,6 +79,10 @@ export const REPLAY_CREDENTIAL_ENV: Readonly<Record<string, string>> = { DEEPSEE
  * `waitForEventAfterTurnEnd` waits until a complete record of the given event
  * type follows the latest closed turn — for scenarios whose asserted state
  * (e.g. a goal pause) is appended only after cancellation reaches idle.
+ * `closeSession` closes the captured session through `session/close`, and a
+ * following `loadSession` replays that persisted transcript through
+ * `session/load`; every replayed update must already be delivered when the
+ * step settles, since the bridge answers only after the replay drains.
  * Session-log wait timeouts identify the session or child and deadline even
  * if the first log read is still pending; they retain the underlying failure
  * as cause. Child waits also name the requested turn.
@@ -98,6 +102,8 @@ export type InputStep =
     text: string
     waitForFile?: { path: string; timeoutMs?: number }
   }
+  | { op: 'closeSession' }
+  | { op: 'loadSession' }
   | { op: 'waitForFile'; path: string; timeoutMs?: number }
   | { op: 'waitForTurnStart'; minimumTurn?: number; timeoutMs?: number }
   | { op: 'waitForTurnEnd'; timeoutMs?: number }
@@ -551,6 +557,18 @@ async function runStep(
         await waitForWorkspaceFile(cwd, step.waitForFile.path, step.waitForFile.timeoutMs)
       }
       await client.cancel({ sessionId })
+      return
+    }
+    case 'closeSession': {
+      const sessionId = getSessionId()
+      if (sessionId === undefined) throw new Error('snapshot-harness: closeSession before newSession')
+      await client.closeSession({ sessionId })
+      return
+    }
+    case 'loadSession': {
+      const sessionId = getSessionId()
+      if (sessionId === undefined) throw new Error('snapshot-harness: loadSession before newSession')
+      await client.loadSession({ sessionId, cwd, mcpServers: [] })
       return
     }
     default:

@@ -1319,6 +1319,22 @@ describe('runScenario', () => {
     expect(result.sessionId).toBeDefined()
   })
 
+  it('closes the session and drives session/load after the close response', { timeout: 20_000 }, async () => {
+    const { fixtureFile } = await scenario({})
+    const result = await runScenario(
+      { steps: [...boot, { op: 'closeSession' }, { op: 'loadSession' }] },
+      { agent: AGENT, mode: 'replay', fixtureFile },
+    )
+    const frames = result.rawStdout.trim().split('\n')
+    const closeAt = frames.findIndex(frame => frame.includes('"result":{}'))
+    const replayAt = frames.findIndex(frame => frame.includes('"isReplay":true'))
+    const loadAt = frames.findLastIndex(frame => frame.includes('"configOptions":[]'))
+    expect(closeAt).toBeGreaterThan(0)
+    expect(replayAt).toBeGreaterThan(closeAt)
+    expect(frames[replayAt]).toContain(`"sessionId":"${result.sessionId}"`)
+    expect(loadAt).toBeGreaterThan(replayAt)
+  })
+
   it.each([
     [{ op: 'prompt', text: 'x' }, /prompt before newSession/],
     [{ op: 'promptContent', content: [{ type: 'text', text: 'x' }] }, /promptContent before newSession/],
@@ -1332,6 +1348,8 @@ describe('runScenario', () => {
     [{ op: 'waitForTitleAfterTurnEnd' }, /waitForTitleAfterTurnEnd before newSession/],
     [{ op: 'waitForEventAfterTurnEnd', type: 'user/message' }, /waitForEventAfterTurnEnd before newSession/],
     [{ op: 'cancel' }, /cancel before newSession/],
+    [{ op: 'closeSession' }, /closeSession before newSession/],
+    [{ op: 'loadSession' }, /loadSession before newSession/],
   ] as [InputStep, RegExp][])('rejects %j before newSession', { timeout: 20_000 }, async (step, message) => {
     const { fixtureFile } = await scenario({})
     await expect(runScenario(
