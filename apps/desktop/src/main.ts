@@ -266,6 +266,10 @@ function platformLoginUrl(authorizeUrl: string): string {
 }
 
 function createWindow(preload: string, show = false, primary = false): BrowserWindow {
+  // Linux window managers draw the window icon themselves; without this they
+  // fall back to Electron's generic gear icon. Packaged builds ship icon.png
+  // in resourcesPath, mirroring the icon-windows.png copy in packaging.
+  const iconPath = app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(app.getAppPath(), 'resources', 'icon.png')
   const window = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -292,6 +296,7 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
       // both activates the window and performs the clicked action.
       acceptFirstMouse: true,
     } : {}),
+    ...(process.platform === 'linux' ? { icon: nativeImage.createFromPath(iconPath) } : {}),
     webPreferences: {
       preload,
       nodeIntegration: false,
@@ -1415,7 +1420,10 @@ async function main(): Promise<void> {
     shortcuts.attach(window)
     window.on('focus', automaticCheck)
     // Closing hides: the page and the Host keep running, and the next show resumes the same document.
+    // Linux has no tray (the tray is Windows-only), so a hidden window would
+    // strand the process with no way back; there close quits through window-all-closed instead.
     window.on('close', (event) => {
+      if (process.platform === 'linux') return
       if (quitting || shellInstallerOwnsQuit || sessionEnding) return
       event.preventDefault()
       if (updateDialog.isOpen) { updateDialog.focus(); return }

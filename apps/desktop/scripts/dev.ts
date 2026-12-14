@@ -83,11 +83,15 @@ async function launchElectron(): Promise<void> {
     await run(executable, [], APP_ROOT, environment)
     return
   }
+  // Space-separated Chromium flags for hosts whose GPU stack cannot sustain the
+  // compositor (for example --disable-gpu on older integrated graphics).
+  const extraArgs = (process.env.DSH_DESKTOP_ELECTRON_ARGS ?? '').split(/\s+/u).filter(arg => arg !== '')
   await run(electron, [
     `--inspect=127.0.0.1:${String(mainPort)}`,
     `--remote-debugging-port=${String(rendererPort)}`,
     `--user-data-dir=${userData}`,
     APP_ROOT,
+    ...extraArgs,
   ], APP_ROOT, environment)
 }
 
