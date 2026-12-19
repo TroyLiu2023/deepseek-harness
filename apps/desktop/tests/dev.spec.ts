@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { afterEach, expect, it, vi } from 'vitest'
 import { prepareDevelopmentApp } from '../scripts/development-app.ts'
 import { nativeBuildEnvironment } from '../scripts/native-package-builds.mjs'
+import { registerPersonalDevChecks } from './personal/dev-checks.ts'
 
 const state = vi.hoisted(() => ({ nativeStatus: 0, helperStatus: 0 }))
 
@@ -105,3 +106,6 @@ it.each([
   expect(warnings[0]![0]).toContain(reason)
   expect(calls.at(-1)![0]).toBe('fixture-electron')
 })
+
+// Personal checks of this fork's own launcher change; registered here to share this file's module mocks.
+registerPersonalDevChecks()
