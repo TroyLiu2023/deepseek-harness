@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace accounting requests",
+    "description": "Stores the accounting requests through which the next Workspace registry start groups sessions that were created elsewhere."
+  }
+}

@@ -46,7 +46,7 @@ The package needs a session store, a session persistence backend, and the storag
 - name: '@deepseek-ai/dsh-workspace'
 ```
 
-With these rows mounted, creating a project shows up in the list immediately and survives a restart; the first start also groups existing sessions by the directory they ran in. If a required peer is missing, the workspace feature stays unavailable until it is mounted.
+With these rows mounted, creating a project shows up in the list immediately and survives a restart; the first start also groups existing sessions by the directory they ran in. With [`dsh-workspace-accounting`](../workspace-accounting/README.md) mounted, every start also settles the [accounting requests](#grouping-sessions-under-a-project) that profiles without this registry stored. If a required peer is missing, the workspace feature stays unavailable until it is mounted.
 
 `indexConcurrency` (default `4`) caps the directory lookups (`realpath` and `stat`) in flight while the registry indexes Session headers; each indexing pass resolves every distinct Session directory once.
 
@@ -70,9 +70,12 @@ The directory resolver runs inside the mutation queue only when creation is elig
 
 The first successful registration records its identity durably. Repeated calls return it without resolving a directory again; renaming keeps that identity, and deleting its registration does not permit another automatic creation. Directory or registration failure leaves initialization unset for retry. Directories created before a later failure remain on disk. Once directory resolution succeeds, caller cancellation does not roll back directory creation or registration. The [historical first-use decision](../../../.agents/notes/archived/feature/2026-09-20-default-workspace.md) explains this lifetime.
 
+<a id="grouping-sessions-under-a-project"></a>
 ### Grouping sessions under a project
 
 A session joins the project of the directory it runs in: create a session in a project's directory and it appears under that project, newest first. A session can only belong to one project. A new session must have a recorded directory that resolves to the project's directory. Already-accounted sessions keep their project and order when their fully qualified recorded path is missing, including a dangling symlink; renaming or reordering the project does not remove that ownership. Missing headers, invalid recorded paths, existing mismatched directories, and filesystem failures other than ENOENT remain excluded. Keeping ownership does not recreate the directory or relax new-session attachment, so a fork can still fail to attach while the directory is missing.
+
+A profile that stores sessions without this registry, such as the shipped ACP profile, records an accounting request instead of writing the account: the JSON storage backend has no cross-process write locking, so a second writer would race a running Web or Desktop process. A request holds the session id, the canonical directory recorded in the session header, and the session's creation time, one document per session in the request store that [`dsh-workspace-accounting`](../workspace-accounting/README.md) provides. At each start the registry settles stored requests oldest first through that store: the session joins the Workspace of the directory its header resolves to, and a Workspace is created when none owns that directory. A request is dropped with a warning when its session is not stored, its header has no directory, the directory no longer resolves, or it resolves to a directory other than the request's. Any other failure keeps the request for the next start, and no failure blocks the start. A session created while a registry is running therefore joins its Workspace at the registry's next start.
 
 ### Hiding and restoring sessions, and removing projects
 
@@ -97,10 +100,11 @@ This section explains the design decisions behind the feature and points at the 
 - **Header-only reads.** Bootstrap and attach validation read `SessionHeader` fields only; event bodies are never loaded.
 - **Two-write mutations with an explicit marker.** Create and delete persist a `pendingMutation` marker before the record/order pair can diverge, so startup completes exactly the interrupted operation and unmarked divergence fails loud as corruption.
 - **Serialized writes.** Registry operations run on one operation chain; entity mutations go through `table.update` on the domain write chain, stamping `updatedAt` and deciding membership at their chain slot.
+- **Only a mounted registry writes the account.** A profile that shares the storage root without mounting this registry writes accounting requests, each its own document, and the next registry start applies them.
 
 ### API behavior
 
-The API has two owners: `WorkspaceRegistry` creates, orders, and deletes projects, manages their Session accounting, and pins, unpins, archives, or restores Sessions; the `Workspace` entity exposes the display title, directory status, and Session projection. Pinning requires a known, unarchived Session; archiving clears its pin in the same durable write, and restoring does not restore that pin. Per-method contracts live in [src/index.ts](src/index.ts) and [src/entity.ts](src/entity.ts).
+The API has two owners: `WorkspaceRegistry` creates, orders, and deletes projects, manages their Session accounting, and pins, unpins, archives, or restores Sessions; the `Workspace` entity exposes the display title, directory status, and Session projection. Pinning requires a known, unarchived Session; archiving clears its pin in the same durable write, and restoring does not restore that pin. Per-method contracts live in [src/index.ts](src/index.ts) and [src/entity.ts](src/entity.ts). The registry reads `ctx.workspaceAccounting` ([`dsh-workspace-accounting`](../workspace-accounting/README.md)) at start when that service is mounted: it lists the stored requests, settles each one, and deletes it. A composition without the service starts and settles nothing.
 
 Archive admission is a capability seam over two Host events this package declares and dispatches: `workspace/session-activity` (waterfall) asks the composed providers what still runs for a Session, and `workspace/session-stop` (parallel) asks them to stop it. `archiveSession(sessionId)` asks the activity waterfall once and rejects a non-empty answer with `WorkspaceActiveSessionError`, whose `activity` lists each family with its items — the keys are the providers' own, merged into `SessionActivityKindMap`, which this package leaves empty; `archiveSession(sessionId, { stopActivity: true })` skips the activity check, writes the archive, and then dispatches the stop event, so the durable archive set already gates every wake the stops induce; a rejecting provider is logged and the archive stays. The call resolves after stop requests and archive follow-up admission; the stopped work settles independently. Both questions come after the existence check and never for an already archived id. The shipped providers are the Agent registry (the running turn), the job registry seam (owned jobs), the Subagent runtime (running descendants), and the Schedule plugin (active reminders); a composition without providers archives freely. `archiveAllSessions(workspaceId)` archives every unarchived Session a Workspace accounts in one write that also drops their pins; it asks the activity waterfall for each candidate, rejects with `WorkspaceActiveSessionsError` listing every active Session without writing when any is active, never stops work, and keeps the Workspace and every accounting slot.
 
@@ -110,7 +114,7 @@ Archive admission is a capability seam over two Host events this package declare
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Plugin entry: `WorkspaceRegistry` service, header index, bootstrap, operation serialization |
+| [`src/index.ts`](src/index.ts) | Plugin entry: `WorkspaceRegistry` service, header index, bootstrap, accounting-request settlement, operation serialization |
 | [`src/entity.ts`](src/entity.ts) | Package-private `Workspace` implementation and its single `mutate` write path |
 | [`src/spec.ts`](src/spec.ts) | Domain declaration: record schema, registry state, `defineDomain` spec |
 | [`src/types.ts`](src/types.ts) | Public `Workspace` interface and `WorkspaceId` brand |
@@ -120,13 +124,15 @@ Archive admission is a capability seam over two Host events this package declare
 
 The registry opens the `workspace` domain (version 2): a `workspaces` table keyed by `WorkspaceId` plus one global state holding `workspaceIds` (the authoritative display order), `archivedSessionIds`, `pinnedSessionIds`, the optional `defaultWorkspaceId` first-use identity, and the optional `pendingMutation` marker. Archive and pin sets contain Session id strings, default to empty, and carry no per-entry objects or timestamps; the pin array keeps the most recently pinned id first. Archiving clears the pin in the same global-state write without changing Workspace membership. Unarchive runs no session-existence probe, because dropping an id from the set cannot introduce an unknown one, while archive verifies the session before adding it.
 
+Accounting requests are a separate `workspace_accounting` domain that [`dsh-workspace-accounting`](../workspace-accounting/README.md) owns; this package never opens it.
+
 ### Lifecycle
 
-On start, the registry opens the domain, completes a marked mutation if one is pending, validates stored state — duplicate paths, duplicate session accounts, and order drift all fail loud — and, when not yet initialized, bootstraps history from persisted headers before writing the initialized marker last, so an interrupted bootstrap resumes safely. A fresh empty registry is real once initialized; it never re-bootstraps.
+On start, the registry opens the domain, completes a marked mutation if one is pending, validates stored state — duplicate paths, duplicate session accounts, and order drift all fail loud — and, when not yet initialized, bootstraps history from persisted headers before writing the initialized marker last, so an interrupted bootstrap resumes safely. It then indexes live Session headers, settles stored accounting requests oldest first through the mounted request store, and validates the state again before the ordered cache is rebuilt. A fresh empty registry is real once initialized; it never re-bootstraps.
 
 ### Failure and recovery
 
-A create or delete whose second write fails rolls the cache and the prior order back; when both the operation and its rollback fail, the durable marker still names the interrupted operation and the next startup completes or rolls it back. A committed delete whose marker cleanup fails still reports success, and the next startup clears the marker idempotently.
+A create or delete whose second write fails rolls the cache and the prior order back; when both the operation and its rollback fail, the durable marker still names the interrupted operation and the next startup completes or rolls it back. A committed delete whose marker cleanup fails still reports success, and the next startup clears the marker idempotently. A request store that cannot list its requests is logged and skipped, and the requests wait for a later start.
 
 </details>
 
@@ -138,7 +144,7 @@ A create or delete whose second write fails rolls the cache and the prior order 
 Read these pages when this package's view is not enough: the subsystem reference is the authoritative feature contract, and the Agent Notes record why projects start from session history and why removal is non-destructive.
 
 - [Workspace subsystem](../../../docs/subsystems/workspace.md) — the feature contract for projects and their sessions, and the generated API for the workspace service.
-- [Workspace package map](../README.md) — the group's single package and its repository position.
+- [Workspace package map](../README.md) — the group's packages and their repository positions.
 - [domain KV storage Agent Note](../../../.agents/notes/proposed/architecture/2026-07-24-domain-kv-storage-and-workspace.md) — why project records use the domain data form.
 - [Workspace UI product-flow Agent Note](../../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md) — how the first start builds projects from session history and how the GUI orders them.
 - [historical Workspace registration deletion decision](../../../.agents/notes/archived/feature/2026-07-27-workspace-registration-deletion.md) — why removing a project never deletes its folder or sessions.
@@ -175,6 +181,8 @@ These limits define when the project list is a poor fit or needs special operati
 - **Archive and unarchive enforce different session checks** — a restore only drops an id from the archive set, so an entry whose session is gone still unarchives and leaves no unknown referent; a restore of an id that is not archived resolves without writing, while `archiveSession` rejects a session that is neither live nor persisted.
 - **The activity check and the archive write are not one atomic step** — a turn that starts between the providers' answer and the durable write is hidden while running, and every model step whose `agent/pre-step` precedes the write still runs with its tool calls; the API Session Controller's gate ends the first step proposed after the write as `blocked`, so the exposure is bounded by that write's latency, in practice one model step.
 - **Re-adding a directory starts fresh** — after removal, adding the same directory again creates a new project with an empty session list; the old sessions do not come back automatically.
+- **Accounting requests settle only at a registry start** — a profile without this registry records the request and does not apply it, so its session appears under Ungrouped in a Web or Desktop process that is already running until that process restarts.
+- **One registry writes the account** — two Web or Desktop processes sharing a storage root both write the `workspace` domain with no cross-process locking; the accounting request does not change that single-writer assumption.
 
 <a id="dev-note"></a>
 ### Dev Note

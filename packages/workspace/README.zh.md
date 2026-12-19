@@ -25,6 +25,7 @@ workspace 家族让宿主产品持久保存命名且有序的项目列表，并�
 | 包 | 职责 | ctx 键 |
 |---|---|---|
 | [`workspace`](workspace/README.zh.md) | 提供命名且有序的项目，并按目录归组在其中运行的会话 | `ctx.workspaceRegistry` |
+| [`workspace-accounting`](workspace-accounting/README.zh.md) | 存储会话创建方记录、注册表兑现的记账请求 | `ctx.workspaceAccounting` |
 
 -----
 
@@ -32,6 +33,7 @@ workspace 家族让宿主产品持久保存命名且有序的项目列表，并�
 ## 相关文档
 
 - [Workspace 子系统](../../docs/subsystems/workspace.zh.md)——项目及其会话的权威功能约定。
+- [ACP Workspace 记账请求](../../.agents/notes/implemented/architecture/2026-12-15-acp-workspace-accounting-requests.zh.md)——为什么创建方记录请求而不直接写 Workspace 账本。
 - [领域 KV 存储 Agent Note](../../.agents/notes/proposed/architecture/2026-07-24-domain-kv-storage-and-workspace.zh.md)——项目记录背后的存储设计。
 - [Workspace UI 产品流 Agent Note](../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md)——首次启动如何从会话历史构建项目，以及 GUI 如何排序。
 - [历史删除 Workspace 注册记录决策](../../.agents/notes/archived/feature/2026-07-27-workspace-registration-deletion.md)——为什么移除项目绝不会删除其文件夹或会话。

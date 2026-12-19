@@ -295,6 +295,8 @@ export interface WebScaffold {
   persistenceRoot: string
   /** Isolated harness home the settings/credentials rows write ($DSH_HOME double). */
   harnessHome: string
+  /** Root of the pinned `storage-json` row: where the Workspace and accounting units are stored. */
+  storageRoot: string
   /** Send a browser-equivalent Host request with this scaffold's authenticated cookie. */
   hostFetch(path: string, init?: RequestInit): Promise<Response>
   /** Await a settled turn end: in-process turn/end, then the agent's idle flip (which follows the persistence flush). */
@@ -455,7 +457,15 @@ export interface LaunchOptions {
   }
   /** Reuse an existing harness home so a second Host can verify user settings across origins. */
   harnessHome?: string
+  /**
+   * Store durable state under the scaffold's roots before the Web composition boots. A restart
+   * scenario uses it for what an earlier process left behind, then asserts how this start handles it.
+   */
+  beforeBoot?: (roots: WebScaffoldRoots) => Promise<void>
 }
+
+/** The roots a {@link LaunchOptions.beforeBoot} hook seeds; each is owned and removed by the scaffold. */
+export type WebScaffoldRoots = Pick<WebScaffold, 'workspaceCwd' | 'harnessHome' | 'persistenceRoot' | 'storageRoot'>
 
 /** Dispose the booted tree and remove the owned temp roots and overlay file, reporting every independent cleanup failure. */
 async function cleanupScaffoldWorld(ctx: Context, workspaceCwd: string, persistenceRoot: string, overlayPath: string): Promise<unknown[]> {
@@ -576,6 +586,20 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
   }
   if (maskDeepSeekCredential) Reflect.deleteProperty(process.env, 'DEEPSEEK_API_KEY')
   if (pinDeepSeekCredential) Object.assign(process.env, REPLAY_CREDENTIAL_ENV)
+  // storage-json's yml root is anchored to the real $DSH_HOME; the pinned row uses an absolute
+  // temp root (removed with the workspace at close), so tests never write the user's harness home.
+  const storageRoot = join(workspaceCwd, '.dsh-storages')
+  try {
+    await options.beforeBoot?.({ workspaceCwd, harnessHome, persistenceRoot, storageRoot })
+  } catch (error) {
+    const failures: unknown[] = [error]
+    await rm(workspaceCwd, { recursive: true, force: true }).catch((cleanupError: unknown) => failures.push(cleanupError))
+    await rm(persistenceRoot, { recursive: true, force: true }).catch((cleanupError: unknown) => failures.push(cleanupError))
+    restoreSkillRootEnvironment()
+    restoreCredentialEnvironment()
+    if (failures.length > 1) throw new AggregateError(failures, 'web scaffold beforeBoot setup failed')
+    throw error
+  }
 
   // The include patch set — the same layer stack the profile boot composes
   // (bundle patches in dsh.profile.bundles order), applied over the SAME empty root (a
@@ -627,10 +651,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     // the seeded-session scenarios navigate by content search, and these e2e
     // runs are the assembled coverage for the opt-in search path.
     { id: 'session-query-sqlite', config: { path: ':memory:', openAt: 'first-search' } },
-    // storage-json's yml root is anchored to the real $DSH_HOME; pin the row
-    // to an absolute temp root (removed with the workspace at close) so tests
-    // never write the user's harness home.
-    { id: 'storage-json', config: { root: join(workspaceCwd, '.dsh-storages') } },
+    { id: 'storage-json', config: { root: storageRoot } },
     // First-use initialization must create directories only inside this scaffold's temporary world.
     { id: 'workspace-controller', config: { documentsDirectory: join(workspaceCwd, 'Documents') } },
     // Skill discovery is model-visible input. Pin every host-level root inside
@@ -977,6 +998,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
 
   return {
     harnessHome,
+    storageRoot,
     mode,
     baseUrl,
     authenticatedUrl,
@@ -1371,12 +1393,12 @@ export function fixtureIdentity(
  * recorded cwd to the scaffold's workspace. Idempotent, so a caller may realize early (e.g. to
  * price content exactly as the host will fold it) and still pass the result
  * through {@link seedSession}.
- * @param scaffold - the booted scaffold whose workspace the seed targets.
+ * @param scaffold - the scaffold, or its roots before it boots, whose workspace the seed targets.
  * @param fixtureText - the committed seed fixture text.
  * @param id - the session id the seed is realized for.
  * @returns the realized fixture text.
  */
-export function realizeSeedFixture(scaffold: WebScaffold, fixtureText: string, id: string): string {
+export function realizeSeedFixture(scaffold: WebScaffoldRoots, fixtureText: string, id: string): string {
   const firstLine = fixtureText.split(/\r?\n/).find(line => line.trim().length > 0)
   const fixtureCwd = firstLine === undefined
     ? undefined
@@ -1517,8 +1539,9 @@ export async function foldStoredSession(scaffold: WebScaffold, id: SessionId): P
 
 /**
  * Seed a recorded session fixture into the scaffold's persistence root
- * through the real Session and JSONL APIs.
- * @param scaffold - the target scaffold.
+ * through the real Session and JSONL APIs. Runs before the Web composition
+ * boots when given the roots a `beforeBoot` hook receives.
+ * @param scaffold - the target scaffold, or its roots before it boots.
  * @param fixtureText - raw recorded session.jsonl contents.
  * @param id - the seeded session id.
  * @param agentPreset - preset recorded by scenarios that assert resumed composition.
@@ -1526,7 +1549,7 @@ export async function foldStoredSession(scaffold: WebScaffold, id: SessionId): P
  * @returns the seeded id.
  */
 export async function seedSession(
-  scaffold: WebScaffold,
+  scaffold: WebScaffoldRoots,
   fixtureText: string,
   id: string,
   agentPreset?: string,
@@ -1586,7 +1609,7 @@ export async function seedSession(
 
 /** Materialize one detached Session fixture through the shipped JSONL provider. */
 async function persistSeedSession(
-  scaffold: WebScaffold,
+  scaffold: WebScaffoldRoots,
   meta: SessionHeader,
   events: readonly SessionEvent[],
 ): Promise<void> {

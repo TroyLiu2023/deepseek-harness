@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -95,6 +95,13 @@ describe('acp-agent over real stdio (no key required)', () => {
     const { sessionId } = await client.newSession({ cwd: workdir, mcpServers: [] })
     expect(typeof sessionId).toBe('string')
     expect(sessionId.length).toBeGreaterThan(0)
+    // The shipped profile records the Workspace accounting request under its data home,
+    // where the next Web or Desktop start settles it.
+    const request = join(workdir, '.dsh', 'storages', 'workspace_accounting', 'requests', `${sessionId}.json`)
+    expect(JSON.parse(await readFile(request, 'utf8'))).toEqual({
+      version: 1,
+      record: { sessionId, cwd: await realpath(workdir), createdAt: expect.any(Number) as number },
+    })
   }, 60_000)
 })
 

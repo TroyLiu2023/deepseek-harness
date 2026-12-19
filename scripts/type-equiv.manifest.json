@@ -1965,6 +1965,11 @@
     },
     {
       "doc": "docs/subsystems/workspace.md",
+      "symbol": "WorkspaceAccounting",
+      "source": "packages/workspace/workspace-accounting/src/index.ts"
+    },
+    {
+      "doc": "docs/subsystems/workspace.md",
       "symbol": "WorkspaceId",
       "source": "packages/workspace/workspace/src/types.ts"
     },

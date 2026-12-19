@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Solicitudes de contabilidad del workspace",
+    "description": "Almacena las solicitudes de contabilidad con las que el próximo inicio del registro de workspaces agrupa las sesiones creadas en otros lugares."
+  }
+}

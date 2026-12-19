@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace 记账请求",
+    "description": "存储记账请求，Workspace 注册表下次启动时据此把别处创建的会话归入项目。"
+  }
+}

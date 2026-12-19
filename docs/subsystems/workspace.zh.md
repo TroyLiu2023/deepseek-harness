@@ -129,7 +129,41 @@ interface Workspace {
 
 `WorkspaceRegistry`（[签名](#ctxworkspaceregistry--workspaceregistry)）拥有注册与解析。`create(path, title?)` 要求完全限定路径并将其规范化，拒绝不存在的路径（原样传出原始 `ENOENT`）或非目录；当规范路径已被拥有时原样返回既有实体；否则创建一条标题为 `title ?? defaultWorkspaceTitle(path)` 的记录并前插到持久的注册表顺序中（不同规范路径可以共享同一显示标题，没有最终路径段时使用根路径拼写）。`get(id)` 与有序的 `list()` 是同步缓存读取；`resolveByPath(path)` 应用同一套完全限定 realpath 规范但不创建。`delete(id)` 只移除注册记录、顺序条目和会话账本——目录、用户文件、实时会话和已持久化日志一概不动，因此这些会话变为 Ungrouped（[参考](../../packages/workspace/workspace/README.zh.md)）；未知 id 返回 `false`。create 与 delete 会在其两次写入（记录 + 顺序）可能分叉之前先持久写入一个待定变更标记；启动时恰好解决被标记的那次变更——通过删除被标记的表行：这会补完被中断的 delete，并回滚被中断的 create（注册可以重建，因此回滚是安全方向）——而没有标记的顺序/表不一致则作为损坏大声失败。
 
-会话的 cwd 在创建时由创建者赋予，而不是由本注册表赋予——API 网关从所选工作区的 `path` 解析新会话的 cwd（回退到显式或默认 cwd），先创建会话使 cwd 落入其不可变的 [`SessionHeader`](persistence.zh.md#sessionheader--metadata-beside-the-log)，再调用 `attachSession`，后者会把已存储的 header cwd 与工作区路径重新校验一遍。首次成功启动时，注册表仅凭已持久化的 header（`id`、`cwd`、`createdAt`——绝不读事件正文）引导历史：把规范 cwd 有效的会话按目录分组为工作区，最新的排在最前；「已初始化」标记最后写入，因此被中断的引导可以安全续跑。引导只发生这一次：没有 cwd 的历史遗留会话保持 Ungrouped，此后创建的会话只能通过 `attachSession` 加入工作区。
+会话的 cwd 在创建时由创建者赋予，而不是由本注册表赋予——API 网关从所选工作区的 `path` 解析新会话的 cwd（回退到显式或默认 cwd），先创建会话使 cwd 落入其不可变的 [`SessionHeader`](persistence.zh.md#sessionheader--metadata-beside-the-log)，再调用 `attachSession`，后者会把已存储的 header cwd 与工作区路径重新校验一遍。首次成功启动时，注册表仅凭已持久化的 header（`id`、`cwd`、`createdAt`——绝不读事件正文）引导历史：把规范 cwd 有效的会话按目录分组为工作区，最新的排在最前；「已初始化」标记最后写入，因此被中断的引导可以安全续跑。引导只发生这一次：没有 cwd 的历史遗留会话保持 Ungrouped，此后创建的会话只能通过 `attachSession` 加入工作区。不挂载本注册表的创建方（例如 ACP profile）不直接写账本，而是记录一条 Workspace 记账请求；注册表下次启动时为每条已存的请求调用 `attachSession`，没有工作区拥有该会话的目录时新建一个（[参考](../../packages/workspace/workspace/README.zh.md#grouping-sessions-under-a-project)）。
+
+<a id="accounting-requests"></a>
+## 记账请求
+
+`ctx.workspaceAccounting`（[签名](#ctxworkspaceaccounting--workspaceaccounting)）是由 [`dsh-workspace-accounting`](../../packages/workspace/workspace-accounting/README.zh.md) 为共用存储根目录的各 profile 提供的请求存储：存储会话但不挂载注册表的 profile（例如 ACP profile）经 `record` 为每个 Session 记录一份文档，注册表下次启动时列出它们、逐条经 `attachSession` 兑现并删除。`WorkspaceAccountingRequest` 包含 Session id、Session header 中记录的规范目录，以及决定兑现顺序的 Session 创建时间。
+
+```ts type-equiv
+/**
+ * The request store. A consumer that may run without it reads it with
+ * `ctx.get('workspaceAccounting')`; a row that needs it lists it in `inject`.
+ * Every call opens the request domain and closes it before it settles, so no
+ * call keeps the domain open against the next one.
+ */
+interface WorkspaceAccounting {
+  /**
+   * Store the accounting request of one durably stored session.
+   * Recording the same session again replaces its earlier request.
+   * @param request - The session id, the working directory recorded in its header, and its creation time.
+   * @returns Resolution after the request is durable. A failed write rejects with that failure.
+   */
+  record(request: WorkspaceAccountingRequest): Promise<void>
+  /**
+   * List every stored request in storage order.
+   * @returns The stored requests; empty when none is stored.
+   */
+  requests(): Promise<WorkspaceAccountingRequest[]>
+  /**
+   * Delete the accounting request of one session.
+   * @param sessionId - The session whose request is deleted; an absent request leaves the store unchanged.
+   * @returns Resolution after the deletion is durable.
+   */
+  remove(sessionId: SessionId): Promise<void>
+}
+```
 
 ## 默认工作区初始化
 
@@ -408,6 +442,39 @@ inspectActivity(agent: Agent, id: WebTerminalId): Promise<'idle' | 'busy' | 'unk
 Types: [Agent](core.zh.md) · [RemoteStream](typert.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/api/terminal-controller/src/index.ts`](../../packages/api/terminal-controller/src/index.ts)
+
+<a id="ctxworkspaceaccounting--workspaceaccounting"></a>
+
+### `ctx.workspaceAccounting` — `WorkspaceAccounting`
+
+The request store. A consumer that may run without it reads it with `ctx.get('workspaceAccounting')`; a row that needs it lists it in `inject`. Every call opens the request domain and closes it before it settles, so no call keeps the domain open against the next one.
+
+```ts cordis-catalog
+/**
+ * Store the accounting request of one durably stored session.
+ * Recording the same session again replaces its earlier request.
+ * @param request - The session id, the working directory recorded in its header, and its creation time.
+ * @returns Resolution after the request is durable. A failed write rejects with that failure.
+ */
+record(request: WorkspaceAccountingRequest): Promise<void>
+
+/**
+ * List every stored request in storage order.
+ * @returns The stored requests; empty when none is stored.
+ */
+requests(): Promise<WorkspaceAccountingRequest[]>
+
+/**
+ * Delete the accounting request of one session.
+ * @param sessionId - The session whose request is deleted; an absent request leaves the store unchanged.
+ * @returns Resolution after the deletion is durable.
+ */
+remove(sessionId: SessionId): Promise<void>
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/workspace/workspace-accounting/src/index.ts`](../../packages/workspace/workspace-accounting/src/index.ts)
 
 <a id="ctxworkspacecontroller--workspacecontroller"></a>
 

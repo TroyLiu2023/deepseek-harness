@@ -129,7 +129,41 @@ Ownership truth is the record's ordered `sessionIds`, never derived from session
 
 `WorkspaceRegistry` ([signatures](#ctxworkspaceregistry--workspaceregistry)) owns registration and resolution. `create(path, title?)` requires a fully qualified path, canonicalizes it, rejects a nonexistent path (the original `ENOENT`) or a non-directory, returns the existing entity unchanged when the canonical path is already owned, and otherwise creates a record with `title ?? defaultWorkspaceTitle(path)` prepended to the durable registry order (different canonical paths may share a display title, and a path with no final segment uses its root spelling). `get(id)` and the ordered `list()` are synchronous cache reads; `resolveByPath(path)` applies the same fully qualified realpath canon without creating. `delete(id)` removes only the registration, order entry, and session account — the directory, user files, live sessions, and persisted logs are never touched, so those sessions become Ungrouped ([reference](../../packages/workspace/workspace/README.md)); unknown ids return `false`. Create and delete persist a pending-mutation marker before their two writes (record + order) can diverge; startup resolves exactly the marked mutation — by deleting the marked table row, which completes an interrupted delete and rolls back an interrupted create (the registration is re-creatable, so rollback is the safe direction) — and an unmarked order/table mismatch fails loud as corruption.
 
-Sessions get their cwd at create time from whoever creates them, not from this registry — the API gateway resolves a new session's cwd from the chosen workspace's `path` (falling back to an explicit or default cwd), creates the session so the cwd lands in its immutable [`SessionHeader`](persistence.md#sessionheader--metadata-beside-the-log), then calls `attachSession`, which re-validates that stored header cwd against the workspace path. On the first successful start, the registry bootstraps history from persisted headers alone (`id`, `cwd`, `createdAt` — never event bodies), grouping sessions with a valid canonical cwd into per-directory workspaces, newest first; the initialized marker is written last so an interrupted bootstrap resumes safely. The bootstrap is one-time: cwd-less legacy sessions stay Ungrouped, and sessions created afterwards join a workspace only through `attachSession`.
+Sessions get their cwd at create time from whoever creates them, not from this registry — the API gateway resolves a new session's cwd from the chosen workspace's `path` (falling back to an explicit or default cwd), creates the session so the cwd lands in its immutable [`SessionHeader`](persistence.md#sessionheader--metadata-beside-the-log), then calls `attachSession`, which re-validates that stored header cwd against the workspace path. On the first successful start, the registry bootstraps history from persisted headers alone (`id`, `cwd`, `createdAt` — never event bodies), grouping sessions with a valid canonical cwd into per-directory workspaces, newest first; the initialized marker is written last so an interrupted bootstrap resumes safely. The bootstrap is one-time: cwd-less legacy sessions stay Ungrouped, and sessions created afterwards join a workspace only through `attachSession`. A creator that does not mount this registry, such as the ACP profile, records a Workspace accounting request instead of writing the account; at its next start the registry calls `attachSession` for each stored request, creating the workspace when none owns the session's directory ([reference](../../packages/workspace/workspace/README.md#grouping-sessions-under-a-project)).
+
+<a id="accounting-requests"></a>
+## Accounting requests
+
+`ctx.workspaceAccounting` ([signatures](#ctxworkspaceaccounting--workspaceaccounting)) is the request store that [`dsh-workspace-accounting`](../../packages/workspace/workspace-accounting/README.md) provides for the profiles that share a storage root: a profile that stores sessions without mounting the registry, such as the ACP profile, records one document per Session through `record`, and the registry's next start lists them, settles each through `attachSession`, and deletes it. A `WorkspaceAccountingRequest` names the Session id, the canonical directory recorded in the Session header, and the Session's creation time, which orders settlement.
+
+```ts type-equiv
+/**
+ * The request store. A consumer that may run without it reads it with
+ * `ctx.get('workspaceAccounting')`; a row that needs it lists it in `inject`.
+ * Every call opens the request domain and closes it before it settles, so no
+ * call keeps the domain open against the next one.
+ */
+interface WorkspaceAccounting {
+  /**
+   * Store the accounting request of one durably stored session.
+   * Recording the same session again replaces its earlier request.
+   * @param request - The session id, the working directory recorded in its header, and its creation time.
+   * @returns Resolution after the request is durable. A failed write rejects with that failure.
+   */
+  record(request: WorkspaceAccountingRequest): Promise<void>
+  /**
+   * List every stored request in storage order.
+   * @returns The stored requests; empty when none is stored.
+   */
+  requests(): Promise<WorkspaceAccountingRequest[]>
+  /**
+   * Delete the accounting request of one session.
+   * @param sessionId - The session whose request is deleted; an absent request leaves the store unchanged.
+   * @returns Resolution after the deletion is durable.
+   */
+  remove(sessionId: SessionId): Promise<void>
+}
+```
 
 ## Default Workspace initialization
 
@@ -408,6 +442,39 @@ inspectActivity(agent: Agent, id: WebTerminalId): Promise<'idle' | 'busy' | 'unk
 Types: [Agent](core.md) · [RemoteStream](typert.md) · [SessionId](core.md)
 
 Source: [`packages/api/terminal-controller/src/index.ts`](../../packages/api/terminal-controller/src/index.ts)
+
+<a id="ctxworkspaceaccounting--workspaceaccounting"></a>
+
+### `ctx.workspaceAccounting` — `WorkspaceAccounting`
+
+The request store. A consumer that may run without it reads it with `ctx.get('workspaceAccounting')`; a row that needs it lists it in `inject`. Every call opens the request domain and closes it before it settles, so no call keeps the domain open against the next one.
+
+```ts cordis-catalog
+/**
+ * Store the accounting request of one durably stored session.
+ * Recording the same session again replaces its earlier request.
+ * @param request - The session id, the working directory recorded in its header, and its creation time.
+ * @returns Resolution after the request is durable. A failed write rejects with that failure.
+ */
+record(request: WorkspaceAccountingRequest): Promise<void>
+
+/**
+ * List every stored request in storage order.
+ * @returns The stored requests; empty when none is stored.
+ */
+requests(): Promise<WorkspaceAccountingRequest[]>
+
+/**
+ * Delete the accounting request of one session.
+ * @param sessionId - The session whose request is deleted; an absent request leaves the store unchanged.
+ * @returns Resolution after the deletion is durable.
+ */
+remove(sessionId: SessionId): Promise<void>
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/workspace/workspace-accounting/src/index.ts`](../../packages/workspace/workspace-accounting/src/index.ts)
 
 <a id="ctxworkspacecontroller--workspacecontroller"></a>
 

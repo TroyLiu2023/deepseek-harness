@@ -14,6 +14,8 @@ import pLimit, { type LimitFunction } from 'p-limit'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { DomainGlobal, KvTable } from '@deepseek-ai/dsh-storage-domain'
+// Type-only import of the optional accounting request store: it declaration-merges `workspaceAccounting` into Context.
+import type { WorkspaceAccounting, WorkspaceAccountingRequest } from '@deepseek-ai/dsh-workspace-accounting'
 import { WorkspaceEntity } from './entity.ts'
 import type { WorkspaceEntityHost } from './entity.ts'
 
@@ -244,6 +246,12 @@ const sameIds = (left: readonly WorkspaceId[], right: readonly WorkspaceId[]): b
 const compareHeaders = (left: SessionHeader, right: SessionHeader): number =>
   right.createdAt - left.createdAt || String(left.id).localeCompare(String(right.id))
 
+/** Oldest accounting request first; equal creation times fall back to the session id. */
+const compareAccountingRequests = (left: WorkspaceAccountingRequest, right: WorkspaceAccountingRequest): number => {
+  if (left.createdAt !== right.createdAt) return left.createdAt - right.createdAt
+  return String(left.sessionId).localeCompare(String(right.sessionId))
+}
+
 /**
  * Durable workspace registry. Startup waits for `sessionPersistence`, builds
  * one canonical-cwd header index, and completes the one-time history
@@ -317,6 +325,10 @@ export class WorkspaceRegistry extends Service {
     }
 
     await this.indexLiveSessions()
+    // Settling looks Workspace records up through the entity cache, which only a rebuild fills.
+    this.rebuildEntities()
+    const accounting = this.ctx.get('workspaceAccounting')
+    if (accounting !== undefined) await this.settleAccountingRequests(accounting)
     this.validateStoredState(this.requireState())
     this.rebuildEntities()
     this.reportFilteredCandidates()
@@ -997,6 +1009,94 @@ export class WorkspaceRegistry extends Service {
     const sessions = this.ctx.get('sessions')
     if (sessions === undefined) return
     await this.indexHeaders(sessions.list().map(session => session.header))
+  }
+
+  /**
+   * Settle every stored Workspace accounting request, oldest first. A request
+   * whose session is stored and whose header directory resolves to the
+   * request's directory joins the Workspace at that canonical path, which is
+   * created when none owns it, and the request is then deleted. A request is
+   * deleted with a warning when its session is not stored, its header has no
+   * cwd, its directory no longer resolves, or it resolves to another directory
+   * than the request's. Any other failure keeps the request for the next start
+   * and is logged with the session id. No failure rejects the registry start.
+   * @param accounting - The mounted request store.
+   * @returns Resolution after every stored request was settled, dropped, or kept.
+   */
+  private async settleAccountingRequests(accounting: WorkspaceAccounting): Promise<void> {
+    let pending: WorkspaceAccountingRequest[]
+    try {
+      pending = (await accounting.requests()).sort(compareAccountingRequests)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`workspace: accounting requests could not be read: ${String(error)}`)
+      return
+    }
+    // An initialized registry without Workspace records starts without indexing stored headers.
+    if (pending.some(request => !this.headers.has(request.sessionId))) {
+      await this.indexHeaders(await this.listStoredHeaders())
+    }
+    for (const request of pending) {
+      try {
+        await this.settleAccountingRequest(accounting, request)
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`workspace: accounting request for session '${request.sessionId}' is kept for the next start: ${String(error)}`)
+      }
+    }
+  }
+
+  /**
+   * Settle one accounting request against the indexed session headers.
+   * @param accounting - The mounted request store.
+   * @param request - The stored request.
+   * @returns Resolution after the request is deleted, or after a failed Workspace
+   *   step leaves it stored for the next start.
+   */
+  private async settleAccountingRequest(
+    accounting: WorkspaceAccounting,
+    request: WorkspaceAccountingRequest,
+  ): Promise<void> {
+    const { sessionId } = request
+    const header = this.headers.get(sessionId)
+    if (header === undefined) {
+      await this.dropAccountingRequest(accounting, request, 'its session is not stored')
+      return
+    }
+    if (header.cwd === undefined) {
+      await this.dropAccountingRequest(accounting, request, 'its session header has no cwd')
+      return
+    }
+    const cwd = await resolveSessionCwd(header.cwd)
+    if (cwd.status !== 'directory') {
+      await this.dropAccountingRequest(accounting, request, cwd.reason)
+      return
+    }
+    if (cwd.path !== request.cwd) {
+      await this.dropAccountingRequest(accounting, request, `its directory resolves to '${cwd.path}', not '${request.cwd}'`)
+      return
+    }
+    let workspace: WorkspaceEntity | undefined
+    for (const entity of this.entities.values()) {
+      if (entity.path === cwd.path) workspace = entity
+    }
+    if (workspace === undefined) workspace = await this.createCanonical(cwd.path)
+    await workspace.attachSession(sessionId)
+    await accounting.remove(sessionId)
+  }
+
+  /**
+   * Delete an accounting request that cannot be settled and report why.
+   * @param accounting - The mounted request store.
+   * @param request - The stored request.
+   * @param reason - Why no later start can settle the request.
+   * @returns Resolution after the deletion is durable.
+   */
+  private async dropAccountingRequest(
+    accounting: WorkspaceAccounting,
+    request: WorkspaceAccountingRequest,
+    reason: string,
+  ): Promise<void> {
+    await accounting.remove(request.sessionId)
+    this.ctx.logger.warn(`workspace: accounting request for session '${request.sessionId}' was dropped: ${reason}`)
   }
 
   private reportFilteredCandidates(): void {

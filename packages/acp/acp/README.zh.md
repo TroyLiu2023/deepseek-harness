@@ -47,6 +47,7 @@ kind: "package-reference"
 | `provider` | — | 每个会话 agent 的提供方路由 |
 | `model` | — | 每个会话 agent 的模型 |
 | `sessionListPageSize` | `100` | 单页 `session/list` 返回的最大摘要数量 |
+| `workspaceAccounting` | `true` | 为 `session/new` 创建的每个会话记录一条 Workspace 记账请求 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-acp)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
@@ -75,6 +76,8 @@ kind: "package-reference"
 | `session/request_permission` | 带一次性允许／拒绝选项的权限提示；你的客户端可以自动回答。 |
 
 会话列表、恢复和加载允许普通 fork，包括含有 `parentSession` 的历史日志；`origin: subagent` 仍被排除。
+
+会话落盘后，`session/new` 默认为它记录一条 Workspace 记账请求。提供 `workspaceAccounting` 服务的组合（[`dsh-workspace-accounting`](../../workspace/workspace-accounting/README.zh.md)）在存储根目录下为每个会话保存一份请求文档；没有该服务时，会话照常创建但不留请求。记录失败时 `session/new` 以内部错误失败，错误的 `data` 带有会话 id，已创建的会话仍保存在存储中。挂载 Workspace 注册表的 profile 下次启动时兑现每条请求：会话加入其目录对应的 Workspace，没有 Workspace 拥有该目录时新建一个（[dsh-workspace](../../workspace/workspace/README.zh.md#grouping-sessions-under-a-project)）。`session/resume` 与 `session/load` 不记录请求，`workspaceAccounting: false` 也不记录。
 
 受管理后代运行期间、它们的结果触发根 Agent 后续轮次期间，以及已提交输出仍在交付期间，提示词保持进行中。输出交付期间接受的根 Agent 工作会加入同一活动区间，并在该区间完成后结算。最终结果包含最新根轮次的停止原因与所有助手输出交付错误；只有原始提示词轮次固定使用接受时捕获的模型选择。取消会停止调用时已有的根 Agent 活动，并等待该活动及其已排队输出完成。之后到达的子 Agent 消息可以启动自主工作，但不会延迟取消响应；会话仍可接受后续提示词。收件箱消息处于停放状态的空闲后代继续驻留，但不延迟提示词完成。关闭会话还会释放其后代。
 
@@ -110,7 +113,7 @@ kind: "package-reference"
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | 插件入口：`Config` schema、`AgentSideConnection` 接线、按会话记录、持久会话校验与激活、准入与结算、清理 |
+| [`src/index.ts`](src/index.ts) | 插件入口：`Config` schema、`AgentSideConnection` 接线、按会话记录、持久会话校验与激活、准入与结算、Workspace 记账请求、清理 |
 | [`src/session.ts`](src/session.ts) | 按会话生命周期：Agent 组合、提示词准入与结算、串行更新交付、只读 transcript 回放、停稳式清理 |
 | [`src/updates.ts`](src/updates.ts) | 从已提交事件与存储历史导出的标准更新投影 |
 | [`src/content.ts`](src/content.ts) | 协议内容准入与投影：图片校验、路由重查、提示词重建、assistant 块转换 |
@@ -135,6 +138,7 @@ kind: "package-reference"
 
 - [dsh-subagent-acp](../../subagent/subagent-acp/README.zh.md)——spawn 并驱动本服务器的进程外 ACP 客户端。
 - [ACP 作为仅面向自动化的协议](../../../.agents/notes/implemented/simplification/2026-07-23-acp-automation-only-protocol.zh.md)——自动化约定及其协议边界的决策记录。
+- [ACP Workspace 记账请求](../../../.agents/notes/implemented/architecture/2026-12-15-acp-workspace-accounting-requests.zh.md)——为什么 `session/new` 记录请求而不直接写 Workspace 账本。
 - [在单个连接上多路复用并发 ACP 会话](../../../.agents/notes/archived/feature/2026-06-14-acp-multi-session.md)——按会话隔离、归属与清理决策。
 - [扩展实操手册](../../../docs/cookbook/extension-cookbook.zh.md)——本包作为扩展作者的仅自动化完整示例。
 
@@ -183,6 +187,8 @@ kind: "package-reference"
 - **仅 MCP 工具**——MCP resource 与 prompt 没有 DSH 消费方。
 - **没有交互式扩展**——会话删除、fork、mode、命令、计划、终端、客户端文件系统操作与 elicitation 仍不属于此自动化界面。
 - **回放只覆盖 transcript**——`session/load` 发出人类提示词、assistant 输出与工具生命周期；注入的上下文、用量核算以及实时流中每轮的停止原因不会被重建。
+- **记账在下一次注册表启动时兑现**——`session/new` 只记录请求而不应用它：会话要等挂载 Workspace 注册表的 Web 或 Desktop profile 下次启动才会出现在其 Workspace 下，因此正在运行的 profile 会把它显示在 Ungrouped，直到重启。
+- **请求跟随存储根目录**——`session/new` 把请求存放在存储根目录下，而不是会话旁边。为避免探测会话进入共享历史而重定向 `session-persistence-jsonl` 的客户端，会把每次探测的请求留在共享存储根目录下，下次注册表启动时会因该会话未存储而将这条请求删除并记警告。同时重定向 `storage-json` 的根目录可以让请求与会话留在一起。禁用 `workspace-accounting` 配置项不可行：`acp` 配置项需要该服务，服务缺失时启动失败。
 
 <a id="dev-note"></a>
 ### 开发备注

@@ -6272,6 +6272,31 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'workspaceAccounting',
+    summary: 'The request store.',
+    description: 'The request store. A consumer that may run without it reads it with `ctx.get(\'workspaceAccounting\')`; a row that needs it lists it in `inject`. Every call opens the request domain and closes it before it settles, so no call keeps the domain open against the next one.',
+    methods: [
+      {
+        signature: 'record(request: WorkspaceAccountingRequest): Promise<void>',
+        description: 'Store the accounting request of one durably stored session. Recording the same session again replaces its earlier request.',
+        parameters: [{ name: 'request', description: 'The session id, the working directory recorded in its header, and its creation time.' }],
+        returns: 'Resolution after the request is durable. A failed write rejects with that failure.',
+      },
+      {
+        signature: 'requests(): Promise<WorkspaceAccountingRequest[]>',
+        description: 'List every stored request in storage order.',
+        parameters: [],
+        returns: 'The stored requests; empty when none is stored.',
+      },
+      {
+        signature: 'remove(sessionId: SessionId): Promise<void>',
+        description: 'Delete the accounting request of one session.',
+        parameters: [{ name: 'sessionId', description: 'The session whose request is deleted; an absent request leaves the store unchanged.' }],
+        returns: 'Resolution after the deletion is durable.',
+      },
+    ],
+  },
+  {
     key: 'workspaceChanges',
     summary: 'Serves the summaries and file comparisons the recorder keeps for live Sessions.',
     description: 'Serves the summaries and file comparisons the recorder keeps for live Sessions.',
@@ -14136,6 +14161,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'Workspace',
     declaration: 'export interface Workspace {\n    readonly id: WorkspaceId;\n    readonly path: string;\n    readonly title: string;\n    readonly createdAt: string;\n    readonly updatedAt: string;\n    readonly sessionIds: readonly SessionId[];\n    getSessionHeaders(): readonly SessionHeader[];\n    setTitle(title: string): Promise<void>;\n    attachSession(sessionId: SessionId): Promise<void>;\n    insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void>;\n    detachSession(sessionId: SessionId): Promise<void>;\n    status(): Promise<\'ok\' | \'missing-dir\'>;\n}',
+  },
+  {
+    name: 'WorkspaceAccountingRequest',
+    declaration: 'export type WorkspaceAccountingRequest = z.infer<typeof workspaceAccountingRequest>;',
   },
   {
     name: 'WorkspaceArchiveAllSessionsRequest',

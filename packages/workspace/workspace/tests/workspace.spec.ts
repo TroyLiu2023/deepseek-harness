@@ -1,7 +1,7 @@
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { z } from 'zod'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, relative } from 'node:path'
 import { scheduler } from 'node:timers/promises'
@@ -10,6 +10,8 @@ import Storage from '@deepseek-ai/dsh-storage'
 import type { StorageBackend } from '@deepseek-ai/dsh-storage'
 import { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import type { DomainChanged } from '@deepseek-ai/dsh-storage-domain'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
@@ -24,6 +26,10 @@ import WorkspaceRegistry, {
   WorkspaceOrderInvalidError,
 } from '../src/index.ts'
 import type { Config, WorkspaceDomainState, WorkspaceRecord } from '../src/index.ts'
+import { workspaceDomainSpec } from '../src/index.ts'
+import * as WorkspaceAccounting from '@deepseek-ai/dsh-workspace-accounting'
+import type { WorkspaceAccountingRequest } from '@deepseek-ai/dsh-workspace-accounting'
+import { workspaceAccountingRequest, workspaceAccountingSpec } from '@deepseek-ai/dsh-workspace-accounting/src/spec.ts'
 import { defaultWorkspaceTitle, fullyQualifiedWorkspacePath } from '../src/paths.ts'
 import * as workspacePaths from '../src/paths.ts'
 
@@ -44,6 +50,10 @@ interface HarnessOptions {
   sessionStore?: boolean
   backend?: StorageBackend
   config?: Config
+  /** Mounts the accounting request store beside the registry; `false` leaves the composition without it. */
+  accounting?: boolean
+  /** Runs after the peer services exist and before the registry boots, so a test can observe its start. */
+  beforeBoot?: (ctx: Context) => void
 }
 
 /** Boot the real storage/domain/registry composition over controllable header-only peers. */
@@ -62,6 +72,7 @@ async function harness(options: HarnessOptions = {}) {
   const open = vi.fn(() => { throw new Error('event bodies must not be opened') })
   const stat = vi.fn(() => { throw new Error('per-session stat must not be needed') })
   ctx.provide('sessionPersistence', { list, open, stat } as never)
+  if (options.accounting !== false) await ctx.plugin(WorkspaceAccounting)
 
   if (options.sessionStore === true) {
     await ctx.plugin(SessionStore)
@@ -75,6 +86,7 @@ async function harness(options: HarnessOptions = {}) {
 
   const changes: DomainChanged[] = []
   ctx.on('domain/changed', (change) => { changes.push(change) })
+  options.beforeBoot?.(ctx)
   const fiber = await ctx.plugin(WorkspaceRegistry, options.config)
   const initChanges = [...changes]
   changes.length = 0
@@ -1721,5 +1733,318 @@ describe('archive follow-up lifecycle', () => {
       expect(storedState(result.pool).archivedSessionIds).toEqual(['cleanup-error'])
       expect(warning).toHaveBeenCalled()
     } finally { await result.ctx.fiber.dispose() }
+  })
+})
+
+/** A pool whose `workspace_accounting` unit holds `requests`, layered on `pool`'s Workspace unit. */
+function accountingPool(requests: readonly WorkspaceAccountingRequest[], pool = new MemoryMediaPool()): MemoryMediaPool {
+  pool.versions.set(workspaceAccountingSpec.name, workspaceAccountingSpec.version)
+  pool.media.set(workspaceAccountingSpec.name, {
+    tables: new Map([['requests', new Map(requests.map(request => [request.sessionId, request]))]]),
+    global: null,
+  })
+  return pool
+}
+
+/** The accounting requests left on the medium, validated against the stored record schema. */
+function storedRequests(pool: MemoryMediaPool): WorkspaceAccountingRequest[] {
+  const medium = pool.media.get(workspaceAccountingSpec.name)
+  const records: unknown[] = [...(medium?.tables.get('requests') ?? new Map()).values()]
+  return workspaceAccountingRequest.array().parse(records)
+}
+
+/** Backend whose accounting unit cannot be opened; every other unit is the memory backend. */
+function unreadableAccountingBackend(pool: MemoryMediaPool): StorageBackend {
+  const inner = new MemoryStorageBackend(pool)
+  return {
+    kv: {
+      open: async (descriptor) => {
+        if (descriptor.name === workspaceAccountingSpec.name) throw new Error('accounting unit unreadable')
+        return inner.kv.open(descriptor)
+      },
+    },
+    close: () => inner.close(),
+  }
+}
+
+/** Boot the registry over the JSON backend rooted at `root`, with header-only persistence and the request store. */
+async function jsonHarness(root: string, headers: SessionHeader[], beforeDomain?: (ctx: Context) => void) {
+  const ctx = new Context()
+  await ctx.plugin(Storage)
+  await ctx.plugin(StorageJson, { root })
+  beforeDomain?.(ctx)
+  await ctx.plugin(StorageDomain, { backend: 'json' })
+  await ctx.plugin(WorkspaceAccounting)
+  const list = vi.fn(async (): Promise<SessionPersistenceSnapshot[]> =>
+    headers.map(header => ({ header, revision: brandString<SessionPersistenceRevision>(`rev-${header.id}`) })))
+  ctx.provide('sessionPersistence', { list } as never)
+  await ctx.plugin(WorkspaceRegistry)
+  return { ctx, registry: ctx.workspaceRegistry, list }
+}
+
+describe('Workspace accounting requests', () => {
+  const request = (sessionId: string, cwd: string, createdAt = 0): WorkspaceAccountingRequest =>
+    ({ sessionId: brandString<SessionId>(sessionId), cwd, createdAt })
+  /** An initialized registry that owns `dir` with `sessionIds`, plus the stored `requests`. */
+  const owning = (dir: string, sessionIds: string[], requests: readonly WorkspaceAccountingRequest[]): MemoryMediaPool => {
+    const id = `ws-${basename(dir)}`
+    return accountingPool(requests, storedPool([[id, record(dir, sessionIds)]], { initialized: true, workspaceIds: [id] }))
+  }
+  const bootWarnings = (): { beforeBoot: (ctx: Context) => void; warn: ReturnType<typeof vi.fn> } => {
+    const warn = vi.fn()
+    return { warn, beforeBoot: (ctx) => { vi.spyOn(ctx.logger, 'warn').mockImplementation(warn) } }
+  }
+
+  it('attaches a requested session to the Workspace of its directory and deletes the request', async () => {
+    const dir = await makeDir('account-existing')
+    const pool = owning(dir, ['web'], [request('acp', dir, 200)])
+    const result = await harness({ pool, sessions: [header('web', dir, 100), header('acp', dir, 200)] })
+
+    expect(result.list).toHaveBeenCalledTimes(1)
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['acp', 'web']])
+    expect(storedRequests(pool)).toEqual([])
+    expect(storedState(pool).workspaceIds).toEqual(result.registry.list().map(workspace => workspace.id))
+  })
+
+  it('creates the Workspace of a requested directory when none owns it', async () => {
+    const dir = await makeDir('account-create')
+    const pool = accountingPool([request('acp', dir, 200)], storedPool([], { initialized: true, workspaceIds: [] }))
+    const result = await harness({ pool, sessions: [header('acp', dir, 200)] })
+
+    // An initialized registry without records starts without the header index, so the request lists the headers once.
+    expect(result.list).toHaveBeenCalledTimes(1)
+    const [created] = result.registry.list()
+    expect(created).toMatchObject({ path: dir, title: defaultWorkspaceTitle(dir), sessionIds: ['acp'] })
+    expect(storedState(pool)).toEqual({
+      initialized: true, workspaceIds: [created?.id], archivedSessionIds: [], pinnedSessionIds: [],
+    })
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('deletes the request of an already-accounted session without writing the Workspace unit', async () => {
+    const dir = await makeDir('account-repeat')
+    const pool = owning(dir, ['acp', 'web'], [request('acp', dir, 200)])
+    const result = await harness({ pool, sessions: [header('web', dir, 100), header('acp', dir, 200)] })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['acp', 'web']])
+    expect(result.initChanges.filter(change => change.domain === 'workspace')).toEqual([])
+    expect(result.initChanges.map(change => [change.domain, change.operation, change.key]))
+      .toEqual([['workspace_accounting', 'deleted', 'acp']])
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('drops a request whose session is not stored, and reports it', async () => {
+    const dir = await makeDir('account-ghost')
+    const pool = owning(dir, ['web'], [request('ghost', dir, 200)])
+    const logged = bootWarnings()
+    const result = await harness({ pool, sessions: [header('web', dir, 100)], beforeBoot: logged.beforeBoot })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['web']])
+    expect(storedRequests(pool)).toEqual([])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/accounting request for session 'ghost' was dropped: its session is not stored/),
+    )
+  })
+
+  it('drops a request whose session header has no cwd, and reports it', async () => {
+    const dir = await makeDir('account-no-cwd')
+    const pool = owning(dir, [], [request('no-cwd', dir, 100)])
+    const logged = bootWarnings()
+    await harness({ pool, sessions: [header('no-cwd', undefined, 100)], beforeBoot: logged.beforeBoot })
+
+    expect(storedRequests(pool)).toEqual([])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/accounting request for session 'no-cwd' was dropped: its session header has no cwd/),
+    )
+  })
+
+  it('drops a request whose directory no longer resolves, and reports it', async () => {
+    await makeDir('account-missing-base')
+    const missing = join(base, 'account-missing')
+    const pool = accountingPool([request('gone', missing, 100)], storedPool([], { initialized: true, workspaceIds: [] }))
+    const logged = bootWarnings()
+    const result = await harness({ pool, sessions: [header('gone', missing, 100)], beforeBoot: logged.beforeBoot })
+
+    expect(result.registry.list()).toEqual([])
+    expect(storedRequests(pool)).toEqual([])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(new RegExp(`accounting request for session 'gone' was dropped: cwd '${missing}' does not resolve`)),
+    )
+  })
+
+  it('drops a request whose directory now resolves elsewhere than the request recorded, and reports it', async () => {
+    const target = await makeDir('account-target')
+    const alias = join(base, 'account-alias')
+    await symlink(target, alias)
+    const former = join(base, 'account-former-target')
+    const pool = owning(target, [], [request('moved', former, 100)])
+    const logged = bootWarnings()
+    const result = await harness({ pool, sessions: [header('moved', alias, 100)], beforeBoot: logged.beforeBoot })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([[]])
+    expect(storedRequests(pool)).toEqual([])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(new RegExp(`accounting request for session 'moved' was dropped: its directory resolves to '${target}', not '${former}'`)),
+    )
+  })
+
+  it('keeps a request when attaching fails, reports it, and still starts', async () => {
+    const dir = await makeDir('account-attach-fails')
+    const pool = owning(dir, ['web'], [request('acp', dir, 200)])
+    const logged = bootWarnings()
+    const result = await harness({ pool, sessions: [header('web', dir, 100), header('acp', dir, 200)], beforeBoot: logged.beforeBoot,
+      backend: selectiveFailureBackend(pool, { putAt: 1 }) })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['web']])
+    expect(storedRequests(pool)).toEqual([request('acp', dir, 200)])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/accounting request for session 'acp' is kept for the next start: .*selected bootstrap put failure/),
+    )
+  })
+
+  it('keeps a request when creating its Workspace fails, reports it, and still starts', async () => {
+    const dir = await makeDir('account-create-fails')
+    const pool = accountingPool([request('acp', dir, 200)], storedPool([], { initialized: true, workspaceIds: [] }))
+    const logged = bootWarnings()
+    const result = await harness({ pool, sessions: [header('acp', dir, 200)], beforeBoot: logged.beforeBoot,
+      backend: selectiveFailureBackend(pool, { putAt: 1 }) })
+
+    expect(result.registry.list()).toEqual([])
+    expect(storedState(pool)).toEqual({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    expect(storedRequests(pool)).toEqual([request('acp', dir, 200)])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/accounting request for session 'acp' is kept for the next start: .*selected bootstrap put failure/),
+    )
+  })
+
+  it('keeps a request whose deletion fails after the attach, then deletes it on the next start', async () => {
+    const dir = await makeDir('account-delete-fails')
+    const pool = owning(dir, ['web'], [request('acp', dir, 200)])
+    const logged = bootWarnings()
+    const first = await harness({ pool, sessions: [header('web', dir, 100), header('acp', dir, 200)], beforeBoot: logged.beforeBoot,
+      backend: selectiveFailureBackend(pool, { deleteAt: 1 }) })
+
+    expect(first.registry.list().map(workspace => workspace.sessionIds)).toEqual([['acp', 'web']])
+    expect(storedRequests(pool)).toEqual([request('acp', dir, 200)])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/accounting request for session 'acp' is kept for the next start: .*selected rollback delete failure/),
+    )
+    await first.ctx.fiber.dispose()
+
+    const second = await harness({ pool, sessions: [header('web', dir, 100), header('acp', dir, 200)] })
+    expect(second.registry.list().map(workspace => workspace.sessionIds)).toEqual([['acp', 'web']])
+    expect(second.initChanges.filter(change => change.domain === 'workspace')).toEqual([])
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('starts without settling anything when the accounting unit cannot be read', async () => {
+    const dir = await makeDir('account-unreadable')
+    const pool = owning(dir, ['web'], [request('acp', dir, 200)])
+    const logged = bootWarnings()
+    const result = await harness({ pool, sessions: [header('web', dir, 100)], beforeBoot: logged.beforeBoot,
+      backend: unreadableAccountingBackend(pool) })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['web']])
+    expect(storedRequests(pool)).toEqual([request('acp', dir, 200)])
+    expect(logged.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/accounting requests could not be read: .*accounting unit unreadable/),
+    )
+  })
+
+  it('settles requests oldest first, so the newest session leads the account', async () => {
+    const dir = await makeDir('account-order')
+    const pool = owning(dir, ['web'], [request('newer', dir, 200), request('older', dir, 100)])
+    const result = await harness({ pool, sessions: [header('web', dir, 50), header('older', dir, 100), header('newer', dir, 200)] })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['newer', 'older', 'web']])
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('orders requests with equal creation times by session id', async () => {
+    const dir = await makeDir('account-tie')
+    const pool = owning(dir, ['web'], [request('z-tie', dir, 100), request('a-tie', dir, 100)])
+    const result = await harness({ pool, sessions: [header('web', dir, 50), header('z-tie', dir, 100), header('a-tie', dir, 100)] })
+
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['z-tie', 'a-tie', 'web']])
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('attaches only to the Workspace of the requested directory and leaves other Workspaces untouched', async () => {
+    const other = await makeDir('account-other')
+    const dir = await makeDir('account-among-others')
+    const pool = accountingPool(
+      [request('acp', dir, 200)],
+      storedPool([['ws-other', record(other, ['x'])], ['ws-target', record(dir, ['web'])]],
+        { initialized: true, workspaceIds: ['ws-target', 'ws-other'] }),
+    )
+    const result = await harness({ pool, sessions: [header('x', other, 50), header('web', dir, 100), header('acp', dir, 200)] })
+
+    expect(result.registry.list().map(workspace => [workspace.id, workspace.sessionIds]))
+      .toEqual([['ws-target', ['acp', 'web']], ['ws-other', ['x']]])
+    expect(storedRecord(pool, 'ws-other').sessionIds).toEqual(['x'])
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('deletes the request after the first bootstrap already grouped its session', async () => {
+    const dir = await makeDir('account-bootstrap')
+    const pool = accountingPool([request('acp', dir, 200)], storedPool([], { initialized: false, workspaceIds: [] }))
+    const result = await harness({ pool, sessions: [header('acp', dir, 200)] })
+
+    expect(result.list).toHaveBeenCalledTimes(1)
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['acp']])
+    expect(storedRequests(pool)).toEqual([])
+  })
+
+  it('leaves stored requests untouched when no accounting request store is mounted', async () => {
+    const dir = await makeDir('account-absent')
+    const pool = owning(dir, ['web'], [request('acp', dir, 200)])
+    const result = await harness({ pool, sessions: [header('web', dir, 100), header('acp', dir, 200)], accounting: false })
+
+    expect(result.ctx.get('workspaceAccounting')).toBeUndefined()
+    expect(result.registry.list().map(workspace => workspace.sessionIds)).toEqual([['web']])
+    expect(storedRequests(pool)).toEqual([request('acp', dir, 200)])
+  })
+
+  it('settles over the JSON backend a request that the store recorded in another process', async () => {
+    const dir = await makeDir('account-json-cwd')
+    const root = join(await makeDir('account-json-storage'), 'storages')
+    // The creator process: the storage stack and the request store, no registry.
+    const writer = new Context()
+    await writer.plugin(Storage)
+    await writer.plugin(StorageJson, { root })
+    await writer.plugin(StorageDomain, { backend: 'json' })
+    await writer.plugin(WorkspaceAccounting)
+    await writer.workspaceAccounting.record(request('acp-json', dir, 200))
+    const document = join(root, 'workspace_accounting', 'requests', 'acp-json.json')
+    expect(JSON.parse(await readFile(document, 'utf8'))).toEqual({ version: 1, record: { sessionId: 'acp-json', cwd: dir, createdAt: 200 } })
+    const stored = await writer.storageDomain.open(workspaceDomainSpec)
+    await stored.global.set({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    await stored.close()
+    expect(writer.get('workspaceRegistry')).toBeUndefined()
+    await writer.fiber.dispose()
+
+    // The registry process: an initialized registry without records, over the same root.
+    const reader = await jsonHarness(root, [header('acp-json', dir, 200)])
+
+    expect(reader.list).toHaveBeenCalledTimes(1)
+    expect(reader.registry.list().map(workspace => [workspace.path, workspace.sessionIds])).toEqual([[dir, ['acp-json']]])
+    await expect(readFile(document, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('moves a request that fails its schema aside and starts without it', async () => {
+    const root = await makeDir('account-json-invalid')
+    const requests = join(root, 'workspace_accounting', 'requests')
+    await mkdir(requests, { recursive: true })
+    await writeFile(join(requests, 'bad.json'), JSON.stringify({ version: 1, record: { cwd: root, createdAt: 1 } }))
+    const error = vi.fn()
+    const reader = await jsonHarness(root, [], (ctx) => {
+      vi.spyOn(ctx.logger, 'error').mockImplementation(error)
+    })
+
+    expect(reader.registry.list()).toEqual([])
+    const files = await readdir(requests)
+    expect(files.some(name => name.startsWith('bad.json.bak.'))).toBe(true)
+    expect(files).not.toContain('bad.json')
+    expect(error).toHaveBeenCalled()
   })
 })

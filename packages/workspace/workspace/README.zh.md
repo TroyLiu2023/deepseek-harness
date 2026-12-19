@@ -46,7 +46,7 @@ kind: "package-reference"
 - name: '@deepseek-ai/dsh-workspace'
 ```
 
-挂载这些行之后，创建项目会立即出现在列表中并在重启后保留；首次启动还会按会话运行的目录对既有会话分组。如果缺少某个必需依赖，workspace 功能会一直不可用，直到它被挂载。
+挂载这些行之后，创建项目会立即出现在列表中并在重启后保留；首次启动还会按会话运行的目录对既有会话分组。挂载 [`dsh-workspace-accounting`](../workspace-accounting/README.zh.md) 后，每次启动还会兑现[未挂载本注册表的 profile 存下的记账请求](#grouping-sessions-under-a-project)。如果缺少某个必需依赖，workspace 功能会一直不可用，直到它被挂载。
 
 `indexConcurrency`（默认 `4`）限制注册表索引会话头部时同时进行的目录查询（`realpath` 与 `stat`）数量；每轮索引对每个不同的会话目录只解析一次。
 
@@ -70,9 +70,12 @@ ctx.workspaceRegistry.list() // shows the project, newest first
 
 首次成功登记会持久保存工作区身份。重复调用直接返回它，不再解析目录；改名保留该身份，删除登记也不会允许再次自动创建。目录或登记失败时，初始化状态保持未设置，可以重试。后续步骤失败前已创建的目录会保留在磁盘上。目录解析成功后，调用方取消操作不会回滚目录创建或登记。[历史首次使用决策](../../../.agents/notes/archived/feature/2026-09-20-default-workspace.md)说明这一生命周期。
 
+<a id="grouping-sessions-under-a-project"></a>
 ### 将会话归入项目
 
 会话加入它运行目录所在的项目：在项目目录中创建会话，它就会出现在该项目下，新到旧排列。一个会话只能属于一个项目。新会话必须记录可解析为项目目录的工作目录。已记账会话的完整绝对路径缺失时（包括悬空符号链接），仍保留原项目与顺序；重命名或排序项目不会移除该归属。头部缺失、无效记录路径、现存但不匹配的目录，以及 ENOENT 以外的文件系统错误仍会被排除。保留归属不会重建目录，也不放宽新会话挂接要求，因此目录缺失时 Fork 仍可能挂接失败。
+
+存储会话但不挂载本注册表的 profile（例如随附的 ACP profile）不直接写账本，而是记录一条记账请求：JSON 存储后端没有跨进程写锁，第二个写入方会与正在运行的 Web 或 Desktop 进程竞争。一条请求包含会话 id、会话 header 中记录的规范目录以及会话的创建时间，每个会话在 [`dsh-workspace-accounting`](../workspace-accounting/README.zh.md) 提供的请求存储中各有一份文档。注册表在每次启动时经该存储按从旧到新兑现已存的请求：会话加入其 header 解析出的目录对应的 Workspace，没有 Workspace 拥有该目录时新建一个。请求的会话不存在、header 没有目录、目录无法解析，或解析到与请求不同的目录时，该请求被删除并记警告。其他失败保留请求到下次启动，任何失败都不阻塞启动。因此，注册表运行期间由其他进程创建的会话，要到注册表下次启动才归入其 Workspace。
 
 ### 隐藏、恢复会话与移除项目
 
@@ -97,11 +100,12 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 - **仅读取头部。** 引导与 attach 校验只读取 `SessionHeader` 字段；事件正文绝不加载。
 - **两次写入的变更带显式标记。** 创建与删除在记录/顺序对可能分叉之前先持久化 `pendingMutation` 标记，因此启动只补全被中断的操作，未标记的分叉作为损坏明确报错。
 - **串行化写入。** 注册表操作跑在同一条操作链上；实体变更通过领域写链上的 `table.update` 执行，写入 `updatedAt`，并在其所在的链位置决定成员资格。
+- **只有已挂载的注册表写账本。** 与注册表共用存储根目录但不挂载它的 profile 只写记账请求，每条请求单独成文档，由注册表下次启动时应用。
 
 <a id="api-behavior"></a>
 ### API 行为
 
-该 API 由两个对象负责：`WorkspaceRegistry` 创建、排序与删除项目，管理会话记账，并置顶、取消置顶、归档或恢复会话；`Workspace` 实体暴露显示标题、目录状态与会话投影。置顶要求会话已知且未归档；归档在同一次持久化写入中清除置顶，恢复会话不会恢复置顶。各方法的精确约定见 [src/index.ts](src/index.ts) 与 [src/entity.ts](src/entity.ts)。
+该 API 由两个对象负责：`WorkspaceRegistry` 创建、排序与删除项目，管理会话记账，并置顶、取消置顶、归档或恢复会话；`Workspace` 实体暴露显示标题、目录状态与会话投影。置顶要求会话已知且未归档；归档在同一次持久化写入中清除置顶，恢复会话不会恢复置顶。各方法的精确约定见 [src/index.ts](src/index.ts) 与 [src/entity.ts](src/entity.ts)。注册表启动时，如果挂载了 `ctx.workspaceAccounting`（[`dsh-workspace-accounting`](../workspace-accounting/README.zh.md)），就读取它：列出已存的请求、逐条兑现并删除。没有该服务的组合照常启动，不兑现任何请求。
 
 归档准入是本包声明并派发的两个宿主事件之上的能力接缝：`workspace/session-activity`（waterfall）向已组合的提供方询问某会话还有什么在跑，`workspace/session-stop`（parallel）请它们停止这些工作。`archiveSession(sessionId)` 只询问一次活动 waterfall，对非空答案以 `WorkspaceActiveSessionError` 拒绝，其 `activity` 按族列出各项——键由各提供方自己合并进本包留空的 `SessionActivityKindMap`；`archiveSession(sessionId, { stopActivity: true })` 跳过活动检查，先写入归档，再派发停止事件，因此持久化的归档集合已经拦住停止所引发的每一次唤醒；提供方抛错只记日志，归档保留。调用在每个提供方的停止请求都已发出后返回，被停止的工作自行收敛。两种询问都在存在性检查之后进行，对已归档 id 从不发生。随附的提供方是 Agent 注册表（运行中的回合）、任务注册表接缝（所属任务）、Subagent runtime（运行中的子孙）与 Schedule 插件（活跃提醒）；没有提供方的组合可自由归档。`archiveAllSessions(workspaceId)` 以一次同时取消置顶的写入归档工作区名下所有未归档会话；它对每个候选询问活动 waterfall，只要有任一活跃就以列出全部活跃会话的 `WorkspaceActiveSessionsError` 拒绝且不写入，从不停止工作，并保留工作区及所有账目位置。
 
@@ -111,7 +115,7 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 
 | 文件 | 职责 |
 |---|---|
-| [`src/index.ts`](src/index.ts) | 插件入口：`WorkspaceRegistry` 服务、头部索引、引导、操作串行化 |
+| [`src/index.ts`](src/index.ts) | 插件入口：`WorkspaceRegistry` 服务、头部索引、引导、记账请求兑现、操作串行化 |
 | [`src/entity.ts`](src/entity.ts) | 包私有 `Workspace` 实现及其唯一的 `mutate` 写入路径 |
 | [`src/spec.ts`](src/spec.ts) | 领域声明：记录 schema、注册表状态、`defineDomain` 规范 |
 | [`src/types.ts`](src/types.ts) | 公开 `Workspace` 接口与 `WorkspaceId` 品牌 |
@@ -121,13 +125,15 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 
 注册表打开 `workspace` 领域（版本 2）：一张以 `WorkspaceId` 为键的 `workspaces` 表，加上一个持有 `workspaceIds`（权威显示顺序）、`archivedSessionIds`、`pinnedSessionIds`、可选的首次使用身份 `defaultWorkspaceId` 与可选 `pendingMutation` 标记的全局状态。归档与置顶集合存储会话 id 字符串，默认值为空，不包含逐项对象或时间戳；置顶数组把最近置顶的 id 放在前面。归档在同一次全局状态写入中清除置顶，但不改变 Workspace 成员关系。取消归档不做会话存在性探测，因为从集合中移除 id 不可能引入未知 id，而归档会在加入前校验会话。
 
+记账请求存放在独立的 `workspace_accounting` 领域中，由 [`dsh-workspace-accounting`](../workspace-accounting/README.zh.md) 拥有；本包从不打开它。
+
 ### 生命周期
 
-启动时，注册表打开领域、若存在标记则补全被标记的变更、校验已存状态——重复路径、重复会话记账与顺序漂移都会明确报错——并在尚未初始化时先凭持久化头部引导历史、最后写入已初始化标记，因此被中断的引导可以安全恢复。全新空注册表一旦初始化即成为正式状态，绝不会再次引导。
+启动时，注册表打开领域、若存在标记则补全被标记的变更、校验已存状态——重复路径、重复会话记账与顺序漂移都会明确报错——并在尚未初始化时先凭持久化头部引导历史、最后写入已初始化标记，因此被中断的引导可以安全恢复。随后它索引实时 Session 头部、经已挂载的请求存储按从旧到新兑现已存的记账请求，并在重建有序缓存前再次校验状态。全新空注册表一旦初始化即成为正式状态，绝不会再次引导。
 
 ### 失败与恢复
 
-创建或删除的第二次写入失败时，缓存与先前顺序会回滚；当操作与回滚都失败时，持久标记仍指明被中断的操作，下一次启动会补全或回滚它。已提交的删除即使标记清理失败仍报告成功，下一次启动会幂等地清除该标记。
+创建或删除的第二次写入失败时，缓存与先前顺序会回滚；当操作与回滚都失败时，持久标记仍指明被中断的操作，下一次启动会补全或回滚它。已提交的删除即使标记清理失败仍报告成功，下一次启动会幂等地清除该标记。无法列出请求的请求存储会被记录并跳过，其中的请求留待下次启动。
 
 </details>
 
@@ -139,7 +145,7 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 当本包的视角不够用时阅读以下页面：子系统参考是权威的功能约定，Agent Note 记录了项目为何从会话历史起步、以及移除为何是非破坏性的。
 
 - [Workspace 子系统](../../../docs/subsystems/workspace.zh.md)——项目及其会话的功能约定，以及 workspace 服务的生成 API。
-- [Workspace 包映射](../README.zh.md)——本组唯一的包及其仓库位置。
+- [Workspace 包映射](../README.zh.md)——本组的包及其仓库位置。
 - [领域 KV 存储 Agent Note](../../../.agents/notes/proposed/architecture/2026-07-24-domain-kv-storage-and-workspace.zh.md)——为什么项目记录使用领域数据形式。
 - [Workspace UI 产品流 Agent Note](../../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md)——首次启动如何从会话历史构建项目，以及 GUI 如何排序。
 - [历史删除 Workspace 注册记录决策](../../../.agents/notes/archived/feature/2026-07-27-workspace-registration-deletion.md)——为什么移除项目绝不会删除其文件夹或会话。
@@ -176,6 +182,8 @@ Workspace 注册不意味着拥有其目录。未来的破坏性文件系统操�
 - **归档与取消归档执行不同的会话校验**——恢复只是从归档集合中移除 id，因此会话已不存在的条目仍能取消归档，也不会留下未知引用；对未归档 id 执行恢复不写盘即完成，而 `archiveSession` 会拒绝既非实时也未持久化的会话。
 - **活动检查与归档写入不是一个原子步骤**——在提供方作答与持久化写入之间开始的回合会在隐藏状态下运行，`agent/pre-step` 先于该写入的每个模型步连同其工具调用照常执行；API Session Controller 的门禁把写入之后提出的第一步以 `blocked` 收口，因此暴露面以该写入的时延为界，实际上是一个模型步。
 - **重新添加目录从空开始**——移除后再次添加同一目录会创建空会话列表的新项目；旧会话不会自动回来。
+- **记账请求只在注册表启动时兑现**——未挂载本注册表的 profile 只记录请求而不应用它，因此其会话在正在运行的 Web 或 Desktop 进程中显示为 Ungrouped，直到该进程重启。
+- **账本只有一个写入方**——共用同一存储根目录的两个 Web 或 Desktop 进程都会写 `workspace` 领域，且没有跨进程锁；记账请求不改变这一单写入方假设。
 
 <a id="dev-note"></a>
 ### 开发备注

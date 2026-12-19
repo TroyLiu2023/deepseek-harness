@@ -12,9 +12,12 @@
     - id: acp-app-startup
       name: '@deepseek-ai/dsh-acp-app'
 
+    - id: workspace-accounting
+      name: '@deepseek-ai/dsh-workspace-accounting'
+
     - id: acp
       name: '@deepseek-ai/dsh-acp'
-      inject: [acpAppStartup]
+      inject: [acpAppStartup, workspaceAccounting]
       config:
         provider: deepseek-official
         model: deepseek-v4-flash

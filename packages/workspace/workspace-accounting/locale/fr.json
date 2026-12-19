@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Demandes de comptabilisation de l’espace de travail",
+    "description": "Stocke les demandes de comptabilisation grâce auxquelles le prochain démarrage du registre des espaces de travail regroupe les sessions créées ailleurs."
+  }
+}

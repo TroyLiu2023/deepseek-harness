@@ -6,6 +6,8 @@ Status: implemented
 
 > 仅面向自动化的边界仍然有效。[标准 ACP v1 自动化控制](../../../../packages/acp/acp/README.zh.md)仅取代本说明中仅支持提示词的方法、配置、MCP、更新和生命周期清单；它不会把 ACP 恢复为 UI。
 
+> [ACP 会话经记账请求进入 Workspace](../architecture/2026-12-15-acp-workspace-accounting-requests.zh.md)为下文的组装补充一项事实：该 profile 不挂载 Workspace 注册表，`session/new` 记录一条 Workspace 记账请求，由注册表下次启动时应用。
+
 ## 问题
 
 ACP（Agent Client Protocol）桥接层已经变成第二套交互式产品 UI。它将持久事件转换为编辑器卡片、终端元数据、diff、计划、标题、推理（reasoning）、命令、模式、模型和权限选择器、会话导航以及面向人类的询问。这些职责与 TUI 和 Web 客户端重复，同时将自动化传输层与 UI 服务、持久化查询、展示策略和编辑器特定约定耦合在一起。

@@ -18,10 +18,10 @@
 
 - `inject`: `agents` · `llm` · `sessionPersistence` · `sessions`
 - `refs`: `Stream` (`@agentclientprotocol/sdk`)
-- `source`: [`packages/acp/acp/src/index.ts:86`](../packages/acp/acp/src/index.ts)
+- `source`: [`packages/acp/acp/src/index.ts:88`](../packages/acp/acp/src/index.ts)
 
 ```ts config-catalog
-/** Plugin config: the provider/model selection used for each ACP-created agent. */
+/** Plugin config: the provider/model selection used for each ACP-created agent, and Workspace accounting. */
 export interface AcpConfig {
   /** Provider route for created agents. */
   provider?: string
@@ -29,6 +29,13 @@ export interface AcpConfig {
   model?: string
   /** Maximum summaries returned by one session/list page. */
   sessionListPageSize?: number
+  /**
+   * Record a Workspace accounting request for each session `session/new` creates.
+   * The request settles at the next start of a profile that mounts the Workspace
+   * registry: the session joins the Workspace of its directory, which is created
+   * when none owns it. `false` records nothing, so such sessions stay ungrouped.
+   */
+  workspaceAccounting?: boolean
   /** Runtime-only transport override; production uses stdio. */
   stream?: Stream
 }
@@ -6558,7 +6565,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-workspace`
 
 - `inject`: `storageDomain` · `sessionPersistence`
-- `source`: [`packages/workspace/workspace/src/index.ts:198`](../packages/workspace/workspace/src/index.ts)
+- `source`: [`packages/workspace/workspace/src/index.ts:200`](../packages/workspace/workspace/src/index.ts)
 
 ```ts config-catalog
 /** Workspace registry deployment policy. */
@@ -6748,6 +6755,7 @@ export interface Config {
 | `@deepseek-ai/dsh-user-questions` | — | [`packages/interaction/user-questions/src/index.ts`](../packages/interaction/user-questions/src/index.ts) |
 | `@deepseek-ai/dsh-webhook` | `agents` · `agentDefaultModel` · `agentPresets` · `permissionPresets` · `sessionTitle` · `workspaceRegistry` | [`packages/experimental/webhook/src/index.ts`](../packages/experimental/webhook/src/index.ts) |
 | `@deepseek-ai/dsh-working-directory-context` | `systemPrompt` · `workingDirectory` | [`packages/context/working-directory-context/src/index.ts`](../packages/context/working-directory-context/src/index.ts) |
+| `@deepseek-ai/dsh-workspace-accounting` | `storageDomain` | [`packages/workspace/workspace-accounting/src/index.ts`](../packages/workspace/workspace-accounting/src/index.ts) |
 <!-- END GENERATED config-catalog:no-config -->
 
 ## Seam 包（不可直接加载）

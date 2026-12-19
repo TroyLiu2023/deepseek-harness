@@ -745,7 +745,7 @@ const SERVICE_ROLES: ServiceRole[] = [
     pkg: 'storage-domain',
     title: 'Domain data facility',
     mode: 'core',
-    consumers: ['workspace'],
+    consumers: ['workspace', 'workspace-accounting'],
     note: 'Waits for every configured backend, then publishes the domain form as one lifecycle-bound service for typed durable state.',
   },
   {
@@ -769,6 +769,14 @@ const SERVICE_ROLES: ServiceRole[] = [
     mode: 'core',
     consumers: ['api-workspace-controller', 'api-session-controller'],
     note: 'Owns WorkspaceId-branded records over the domain facility; stable sessionIds accounts drive Host RPC and GUI projections.',
+  },
+  {
+    key: 'workspaceAccounting',
+    pkg: 'workspace-accounting',
+    title: 'Workspace accounting request store',
+    mode: 'core',
+    consumers: ['workspace', 'acp'],
+    note: 'Stores one durable request per Session a creator wants accounted; the registry settles the stored requests at its next start and deletes them, so no creator writes the Workspace account.',
   },
   {
     key: 'sessionQuery',

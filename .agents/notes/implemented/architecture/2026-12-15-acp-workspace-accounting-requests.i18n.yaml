@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-15-acp-workspace-accounting-requests.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-15-acp-workspace-accounting-requests.md
+/agent-note-acp-sessions-enter-workspaces-through-accounting-requests:
+  en: 126b9e6fbe1a2f24
+  zh: 3fb19a86a547922e
+/agent-note-acp-sessions-enter-workspaces-through-accounting-requests/problem:
+  en: 307ab203edbbb572
+  zh: 2a43da3aa20141e6
+/agent-note-acp-sessions-enter-workspaces-through-accounting-requests/decision:
+  en: c624abb57251295c
+  zh: 16488d597a84f3a0
+/agent-note-acp-sessions-enter-workspaces-through-accounting-requests/alternatives-considered:
+  en: add9ebb3e8cb1386
+  zh: 778d8a6d13d05ed4
+/agent-note-acp-sessions-enter-workspaces-through-accounting-requests/consequences:
+  en: c16de7e6abb18895
+  zh: 93ea0942fe8af581

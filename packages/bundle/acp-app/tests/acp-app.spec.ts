@@ -15,6 +15,8 @@ describe('dsh-acp-app bundle', () => {
     }
     expect(manifest.dsh?.bundle?.patch).toBe('./cordis.patch.yml')
     expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-acp')
+    // The bundle mounts the accounting request store that `dsh-acp` records through.
+    expect(manifest.dependencies).toHaveProperty('@deepseek-ai/dsh-workspace-accounting')
     const patches = parseEntryYaml(readFileSync(resolve(root, manifest.dsh!.bundle!.patch!), 'utf8')) as Array<{
       id?: string
       disabled?: boolean
@@ -24,8 +26,10 @@ describe('dsh-acp-app bundle', () => {
     expect(patches.find(patch => patch.id === 'session-title-llm')).toMatchObject({ disabled: true })
     const rows = patches.flatMap(patch => patch.insert ?? [])
     expect(rows.find(row => row.id === 'acp-app-startup')?.name).toBe('@deepseek-ai/dsh-acp-app')
+    // The recorder provides `workspaceAccounting` and the bridge waits for it, so every created session records its request.
+    expect(rows.find(row => row.id === 'workspace-accounting')?.name).toBe('@deepseek-ai/dsh-workspace-accounting')
     expect(rows.find(row => row.id === 'acp')).toMatchObject({
-      inject: ['acpAppStartup'],
+      inject: ['acpAppStartup', 'workspaceAccounting'],
       config: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
     })
   })

@@ -47,6 +47,7 @@ Every session the server creates uses the provider and model configured here. Bo
 | `provider` | — | Provider route for every session's agent |
 | `model` | — | Model for every session's agent |
 | `sessionListPageSize` | `100` | Maximum summaries returned in one `session/list` page |
+| `workspaceAccounting` | `true` | Record a Workspace accounting request for each session `session/new` creates |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-acp) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -75,6 +76,8 @@ One connection can run several sessions at once, each independent. The calls a c
 | `session/request_permission` | A permission prompt with one-shot allow/reject choices; your client can answer automatically. |
 
 Session listing, resume, and load admit ordinary forks, including historical logs with `parentSession`; `origin: subagent` remains excluded.
+
+After the session is durable, `session/new` records a Workspace accounting request for it by default. A composition that provides `workspaceAccounting` ([`dsh-workspace-accounting`](../../workspace/workspace-accounting/README.md)) stores one request document per session under the storage root; without that service the session is created unrecorded. A failed record fails `session/new` with an internal error whose `data` carries the session id, and the created session stays stored. The next start of a profile that mounts the Workspace registry settles each request: the session joins the Workspace of its directory, which is created when none owns it ([dsh-workspace](../../workspace/workspace/README.md#grouping-sessions-under-a-project)). `session/resume` and `session/load` record nothing, and `workspaceAccounting: false` records nothing.
 
 A prompt remains in flight while managed descendants run, while their results trigger later root turns, and while committed output drains. Root work accepted during that output drain joins the same activity interval before completion. Its completion includes the latest root stop reason and any assistant output delivery failure; only the original prompt turn pins the model selection captured at admission. Cancellation stops the root activity present at that call and waits for that activity and its queued output. Later child messages may start autonomous work and do not delay the cancelled response; the session remains available for later prompts. Idle descendants with parked inbox messages remain resident but do not delay prompt completion. Closing the session also drains its descendants.
 
@@ -110,7 +113,7 @@ The decision history lives in the [ACP as an automation-only protocol note](../.
 
 | File | Role |
 |---|---|
-| [`src/index.ts`](src/index.ts) | Plugin entry: `Config` schema, `AgentSideConnection` wiring, per-session records, persisted-session validation and activation, admission and settlement, teardown |
+| [`src/index.ts`](src/index.ts) | Plugin entry: `Config` schema, `AgentSideConnection` wiring, per-session records, persisted-session validation and activation, admission and settlement, the Workspace accounting request, teardown |
 | [`src/session.ts`](src/session.ts) | Per-session lifecycle: Agent composition, prompt admission and settlement, serialized update delivery, read-only transcript replay, quiescent teardown |
 | [`src/updates.ts`](src/updates.ts) | Standard update projection from committed events and from stored history |
 | [`src/content.ts`](src/content.ts) | Wire-content admission and projection: image validation, route recheck, prompt reconstruction, assistant block conversion |
@@ -135,6 +138,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 - [dsh-subagent-acp](../../subagent/subagent-acp/README.md) — the out-of-process ACP client that spawns and drives this server.
 - [ACP as an automation-only protocol](../../../.agents/notes/implemented/simplification/2026-07-23-acp-automation-only-protocol.md) — the design record for the automation contract and its wire boundaries.
+- [ACP Workspace accounting requests](../../../.agents/notes/implemented/architecture/2026-12-15-acp-workspace-accounting-requests.md) — why `session/new` records a request instead of writing the Workspace account.
 - [Multiplex concurrent ACP sessions over one connection](../../../.agents/notes/archived/feature/2026-06-14-acp-multi-session.md) — per-session isolation, ownership, and teardown decisions.
 - [Extension cookbook](../../../docs/cookbook/extension-cookbook.md) — this package as the automation-only worked example for extension authors.
 
@@ -183,6 +187,8 @@ These limits define when this package is a poor fit or needs special operational
 - **MCP tools only** — MCP resources and prompts have no DSH consumer.
 - **No interactive extensions** — session deletion, fork, modes, commands, plans, terminals, client filesystem operations, and elicitation remain outside this automation surface.
 - **Replay is transcript-only** — `session/load` emits human prompts, assistant output, and tool lifecycle; injected context, usage accounting, and the live stream's per-turn stop reasons are not reconstructed.
+- **Accounting settles at the next registry start** — `session/new` records the request and does not apply it: the session appears under its Workspace only when a Web or Desktop profile that mounts the Workspace registry next starts, so an already running one shows it under Ungrouped until restarted.
+- **The request follows the storage root** — `session/new` stores the request under the storage root, not beside the session. A client that redirects `session-persistence-jsonl` to keep its probe sessions out of a shared history leaves each probe's request in the shared storage root, and the next registry start drops that request with a warning because its session is not stored. Redirecting the `storage-json` root as well keeps the request with the session. Disabling the `workspace-accounting` row is not an option: the `acp` row requires the service, and startup fails when it is missing.
 
 <a id="dev-note"></a>
 ### Dev Note

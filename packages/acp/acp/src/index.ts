@@ -59,6 +59,8 @@ import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 // keys the session listing reads through the projection registry.
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-session-title'
+// Type-only import of the optional accounting request store: it declaration-merges `workspaceAccounting` into Context.
+import type { WorkspaceAccountingRequest } from '@deepseek-ai/dsh-workspace-accounting'
 import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
@@ -82,7 +84,7 @@ function internalError(detail: string): RequestError {
   return RequestError.internalError(undefined, detail)
 }
 
-/** Plugin config: the provider/model selection used for each ACP-created agent. */
+/** Plugin config: the provider/model selection used for each ACP-created agent, and Workspace accounting. */
 export interface AcpConfig {
   /** Provider route for created agents. */
   provider?: string
@@ -90,6 +92,13 @@ export interface AcpConfig {
   model?: string
   /** Maximum summaries returned by one session/list page. */
   sessionListPageSize?: number
+  /**
+   * Record a Workspace accounting request for each session `session/new` creates.
+   * The request settles at the next start of a profile that mounts the Workspace
+   * registry: the session joins the Workspace of its directory, which is created
+   * when none owns it. `false` records nothing, so such sessions stay ungrouped.
+   */
+  workspaceAccounting?: boolean
   /** Runtime-only transport override; production uses stdio. */
   stream?: Stream
 }
@@ -98,6 +107,7 @@ export const Config: Schema<AcpConfig> = Schema.object({
   provider: Schema.string(),
   model: Schema.string(),
   sessionListPageSize: Schema.natural().min(1).default(DEFAULT_SESSION_LIST_PAGE_SIZE),
+  workspaceAccounting: Schema.boolean().default(true),
 })
 
 /**
@@ -337,6 +347,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         // The attached log writer's flush materializes an empty session durably.
         await ctx.sessions.flush(record.agent.session)
         assertOpen()
+        await requestWorkspaceAccounting(ctx, record.agent.session.header, config.workspaceAccounting)
         return { sessionId, configOptions }
       } catch (error: unknown) {
         sessions.delete(sessionId)
@@ -533,6 +544,37 @@ export function apply(ctx: Context, config: AcpConfig): void {
   /* v8 ignore stop */
 
   ctx.effect(() => quiesce, 'acp.connection')
+}
+
+/**
+ * Record the Workspace accounting request of one durably created session.
+ * `enabled === false` records nothing. A composition that provides no
+ * `workspaceAccounting` service records nothing either. With the service
+ * present, a failed record rejects, so `session/new` fails while the created
+ * session stays stored.
+ * @param ctx - Bridge context; `workspaceAccounting` is optional for this transport.
+ * @param header - Header of the created session; its cwd names the directory to account to.
+ * @param enabled - `workspaceAccounting` config; an omitted value enables recording.
+ * @returns Resolution after the request is durable.
+ * @throws A wire internal error whose `data` carries the session id when the record fails.
+ */
+async function requestWorkspaceAccounting(ctx: Context, header: SessionHeader, enabled: boolean | undefined): Promise<void> {
+  if (enabled === false) return
+  const accounting = ctx.get('workspaceAccounting')
+  if (accounting === undefined) return
+  /* v8 ignore next -- AcpSession.create records the canonical cwd in every header it creates. */
+  if (header.cwd === undefined) {
+    throw internalError(`session "${header.id}" was created without a cwd, so its Workspace accounting request was not recorded`)
+  }
+  const request: WorkspaceAccountingRequest = { sessionId: header.id, cwd: header.cwd, createdAt: header.createdAt }
+  try {
+    await accounting.record(request)
+  } catch (error: unknown) {
+    throw RequestError.internalError(
+      { sessionId: header.id },
+      `session was created but its Workspace accounting request failed: ${errorChain(error)}`,
+    )
+  }
 }
 
 /**

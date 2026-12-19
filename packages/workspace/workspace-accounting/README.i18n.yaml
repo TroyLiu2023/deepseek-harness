@@ -1,0 +1,61 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/workspace/workspace-accounting/README.md
+/:
+  en: f33fdd22d124baed
+  zh: 10f474eb6f6732f1
+/deepseek-ai-dsh-workspace-accounting:
+  en: e7d806476dd0dd5a
+  zh: 16308402ef327edd
+/deepseek-ai-dsh-workspace-accounting/summary:
+  en: 966d4059197212e2
+  zh: ae3d5aef91d1fd8d
+/deepseek-ai-dsh-workspace-accounting/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 09388d293f9be9cb
+/deepseek-ai-dsh-workspace-accounting/use-this-package:
+  en: e145f55f48410fae
+  zh: 79243b4f9078c4ff
+/deepseek-ai-dsh-workspace-accounting/use-this-package/recording-a-request:
+  en: 5064cc5ccfed0442
+  zh: 047decb508da3825
+/deepseek-ai-dsh-workspace-accounting/use-this-package/reading-and-removing-requests:
+  en: 2fd148bef13d4b0a
+  zh: 6431597f0b218e75
+/deepseek-ai-dsh-workspace-accounting/understand-the-implementation:
+  en: 42b15ac6321706aa
+  zh: 4ed0861911abaf5d
+/deepseek-ai-dsh-workspace-accounting/understand-the-implementation/design-concept:
+  en: 18f4ad9e2a854598
+  zh: 63e6e965762be8f4
+/deepseek-ai-dsh-workspace-accounting/understand-the-implementation/source-map:
+  en: 1e838a9a8e9577c4
+  zh: 0800a664ec1d71e6
+/deepseek-ai-dsh-workspace-accounting/understand-the-implementation/durable-shape:
+  en: b8c305f59ada8bce
+  zh: a13805cb7f110445
+/deepseek-ai-dsh-workspace-accounting/further-exploration:
+  en: 3f00d42e9b16bbda
+  zh: c8f6023aafa63bbe
+/deepseek-ai-dsh-workspace-accounting/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-workspace-accounting/model-experience/workspace-accounting-requests:
+  en: b4f4d1f4d6e01272
+  zh: 8ce2c2e6fe24f431
+/deepseek-ai-dsh-workspace-accounting/model-experience/workspace-accounting-requests/what-the-model-sees:
+  en: a3e11bdafc3ef244
+  zh: 67dedb99f8c5a466
+/deepseek-ai-dsh-workspace-accounting/model-experience/workspace-accounting-requests/token-effect:
+  en: 5b83ac7ce1ea1346
+  zh: dc56664cd257ab8e
+/deepseek-ai-dsh-workspace-accounting/model-experience/workspace-accounting-requests/kv-cache-effect:
+  en: 524afbded27fb06b
+  zh: 9dcf8539495e9c68
+/deepseek-ai-dsh-workspace-accounting/known-limitations-and-deferred-work:
+  en: c823646ed9323a2b
+  zh: bfacd226a693fd1f
+/deepseek-ai-dsh-workspace-accounting/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 3bb0c20c93f16f98

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Solicitações de contabilização do workspace",
+    "description": "Armazena as solicitações de contabilização com as quais o próximo início do registro de workspaces agrupa as sessões criadas em outros locais."
+  }
+}

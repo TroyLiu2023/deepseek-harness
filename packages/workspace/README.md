@@ -25,6 +25,7 @@ The workspace family lets a host product keep an ordered list of named projects 
 | Package | Role | ctx key |
 |---|---|---|
 | [`workspace`](workspace/README.md) | Provides named, ordered projects with the sessions that ran in each directory | `ctx.workspaceRegistry` |
+| [`workspace-accounting`](workspace-accounting/README.md) | Stores the accounting requests a session creator records and the registry settles | `ctx.workspaceAccounting` |
 
 -----
 
@@ -32,6 +33,7 @@ The workspace family lets a host product keep an ordered list of named projects 
 ## Related documentation
 
 - [Workspace subsystem](../../docs/subsystems/workspace.md) — the authoritative feature contract for projects and their sessions.
+- [ACP Workspace accounting requests](../../.agents/notes/implemented/architecture/2026-12-15-acp-workspace-accounting-requests.md) — why a creator records a request instead of writing the Workspace account.
 - [domain KV storage Agent Note](../../.agents/notes/proposed/architecture/2026-07-24-domain-kv-storage-and-workspace.md) — the storage design behind project records.
 - [Workspace UI product-flow Agent Note](../../.agents/notes/archived/feature/2026-07-25-workspace-ui-product-flow.md) — how the first start builds projects from session history and how the GUI orders them.
 - [historical Workspace registration deletion decision](../../.agents/notes/archived/feature/2026-07-27-workspace-registration-deletion.md) — why removing a project never deletes its folder or sessions.

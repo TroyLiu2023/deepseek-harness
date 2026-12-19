@@ -94,8 +94,14 @@
     - id: shared-texture
       name: '@deepseek-ai/dsh-shared-texture'
 
+    # Sessions another profile stored left Workspace accounting requests; this
+    # start settles them, so the registry waits for the request store.
+    - id: workspace-accounting
+      name: '@deepseek-ai/dsh-workspace-accounting'
+
     - id: workspace
       name: '@deepseek-ai/dsh-workspace'
+      inject: [workspaceAccounting]
 
     - id: session-reference
       name: '@deepseek-ai/dsh-session-reference'

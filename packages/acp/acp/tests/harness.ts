@@ -39,6 +39,7 @@ import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import * as WorkspaceAccounting from '@deepseek-ai/dsh-workspace-accounting'
 import * as AcpPlugin from '../src/index.ts'
 import type { AcpConfig } from '../src/index.ts'
 
@@ -231,6 +232,8 @@ export interface BridgeHarness {
   notifications: SessionNotification[]
   permissionRequests: RequestPermissionRequest[]
   persistenceRoot: string
+  /** Root of the mounted storage stack; absent when the harness mounted no storage. */
+  storageRoot: string | undefined
   onPermission: (request: RequestPermissionRequest) => RequestPermissionResponse
   onSessionUpdateError: (() => void) | undefined
   registerCatalogProvider: (provider: string) => () => void
@@ -259,6 +262,12 @@ export async function makeBridgeHarness(options: {
    * caller-owned storage root a later harness can share to observe persisted cache rows.
    */
   projectionCache?: boolean | string
+  /**
+   * Caller-owned storage root: mounts `Storage`, `StorageJson`, `StorageDomain`, and the
+   * `workspaceAccounting` recorder there without the projection cache, so a test can read what a
+   * handler stored or point writes where they fail.
+   */
+  storageRoot?: string
 } = {}): Promise<BridgeHarness> {
   const adapter = new MockAdapter(options.script ?? [], options.imageCapable === true)
   const ctx = new Context()
@@ -268,6 +277,7 @@ export async function makeBridgeHarness(options: {
   let storageRoot: string | undefined
   if (ownsStorageRoot) storageRoot = await mkdtemp(join(tmpdir(), 'dsh-acp-storage-'))
   else if (typeof options.projectionCache === 'string') storageRoot = options.projectionCache
+  else if (options.storageRoot !== undefined) storageRoot = options.storageRoot
   await mountAgentLoopTestDependencies(ctx, { systemPrompt: { personaPrefix: options.persona ?? '' } })
   await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot, compression: 'none' })
   await ctx.plugin(TokenMeter)
@@ -276,9 +286,12 @@ export async function makeBridgeHarness(options: {
     await ctx.plugin(Storage)
     await ctx.plugin(StorageJson, { root: storageRoot })
     await ctx.plugin(StorageDomain, { backend: 'json' })
-    await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 200, writeIntervalMs: 5000 })
-    await ctx.plugin(SessionTitle, { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: 80 })
-    await ctx.plugin(ListingQueryEngine)
+    if (options.storageRoot !== undefined) await ctx.plugin(WorkspaceAccounting)
+    if (options.projectionCache !== undefined) {
+      await ctx.plugin(SessionProjectionCache, { writeEveryEvents: 200, writeIntervalMs: 5000 })
+      await ctx.plugin(SessionTitle, { fallbackMaxWords: 5, fallbackMaxBytes: 40, maxTitleBytes: 80 })
+      await ctx.plugin(ListingQueryEngine)
+    }
   }
   const loopFiber = await ctx.plugin(AgentLoop, {})
   const primaryAdapter = ctx.llm.registerAdapter(['mock'], adapter)
@@ -305,6 +318,7 @@ export async function makeBridgeHarness(options: {
     notifications,
     permissionRequests,
     persistenceRoot,
+    storageRoot,
     onPermission: () => ({ outcome: { outcome: 'cancelled' } }),
     onSessionUpdateError: undefined,
     registerCatalogProvider: provider => ctx.llm.registerAdapter([provider], new MockAdapter([], false, provider)),

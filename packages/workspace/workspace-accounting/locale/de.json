@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace-Buchungsanfragen",
+    "description": "Speichert die Buchungsanfragen, über die der nächste Start der Workspace-Registrierung anderweitig erstellte Sitzungen gruppiert."
+  }
+}

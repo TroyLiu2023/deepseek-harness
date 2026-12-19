@@ -6,6 +6,8 @@ English | [中文](2026-07-23-acp-automation-only-protocol.zh.md)
 
 > The automation-only boundary remains current. [Standard ACP v1 automation controls](../../../../packages/acp/acp/README.md) supersedes only this note's prompt-only method, configuration, MCP, update, and lifecycle inventory; it does not restore ACP as a UI.
 
+> [ACP sessions enter Workspaces through accounting requests](../architecture/2026-12-15-acp-workspace-accounting-requests.md) adds one fact to the composition below: the profile mounts no Workspace registry, and `session/new` records a Workspace accounting request that a later registry start applies.
+
 ## Problem
 
 The ACP bridge had become a second interactive product UI. It translated durable events into editor cards, terminal metadata, diffs, plans, titles, reasoning, commands, modes, model and permission pickers, session navigation, and human elicitation. Those responsibilities duplicated the TUI and the Web client while coupling an automation transport to UI services, persistence queries, presentation policy, and editor-specific conventions.

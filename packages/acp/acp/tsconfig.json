@@ -58,6 +58,9 @@
     },
     {
       "path": "../../session/session-title"
+    },
+    {
+      "path": "../../workspace/workspace-accounting"
     }
   ]
 }
