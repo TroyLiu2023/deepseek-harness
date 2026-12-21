@@ -31,6 +31,7 @@ import type {} from '@deepseek-ai/dsh-goal/client'
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ComposerBarProps, inputBarChildren } from '../contract/slots.ts'
+import { ENTER_CHORD_LABEL_KEYS } from '../contract/composer-submission.ts'
 import { DraftEditor } from '../input/editor/DraftEditor.tsx'
 import {
   focusDraftEditor, installDraftFilePicker, installDraftKeyboardDismissal, installDraftKeymap, installDraftWheel,
@@ -49,7 +50,7 @@ export const InputBar = memo(function InputBar({
   useSession, useInput, inputActions, keyboard, addFiles, removeAttachment, resolveDraftAttachments,
   retryFileUpload, registerFileIntake,
   toggleCommandMenu, stop, retry, t,
-  renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
+  renderSlot, renderSlotChain, useBusyEnter, useEnterChords, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
   useAccess, useMobile, useDocumentPortal,
   useProjection, sessionId, variant, occurrence, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
@@ -58,6 +59,7 @@ export const InputBar = memo(function InputBar({
   const input = useInput(s => s)
   const notice = useNotices(s => s)
   const busyEnter = useBusyEnter(s => s)
+  const enterChords = useEnterChords(s => s)
   const stopKeys = useStopShortcut(keys => keys)
   const mobile = useMobile()
   const Portal = useDocumentPortal()
@@ -291,11 +293,11 @@ export const InputBar = memo(function InputBar({
   // The keymap handlers read live bar state through this ref so the editor
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
-    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
+    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter, enterChords,
     intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop,
   })
   gate.current = {
-    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
+    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter, enterChords,
     intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop,
   }
 
@@ -370,7 +372,7 @@ export const InputBar = memo(function InputBar({
 
   // A running composer keeps Stop while its draft is empty or the owner blocks
   // input; an actionable draft gets the busy Send action, delivered through
-  // the same mode plain Enter resolves to. Continuable children use the same
+  // the same mode the send chord resolves to. Continuable children use the same
   // seat as ordinary Sessions. The label names the delivery mode only when the
   // click would deliver a plain message right now — an enabled button (no
   // pending upload) over a non-empty draft that is neither a claimed command
@@ -428,14 +430,18 @@ export const InputBar = memo(function InputBar({
     return translated !== hintKey ? translated : rawHint
   })()
 
-  const placeholderText = placeholder ?? (disabled
-    ? t('placeholder.unavailable')
   // The steer hint deliberately outranks the plan placeholder:
   // while it shows, the whole-queue gesture is genuinely available
   // (the gate never consults plan mode), so the actionable hint wins.
-    : canSteerQueue
-      ? t('placeholder.steerQueue')
-      : planActive ? t('placeholder.plan') : t('placeholder.default'))
+  const ownPlaceholder = ((): string => {
+    if (disabled) return t('placeholder.unavailable')
+    if (canSteerQueue) {
+      return t('placeholder.steerQueue', { key: t(ENTER_CHORD_LABEL_KEYS[enterChords.complementary]) })
+    }
+    if (planActive) return t('placeholder.plan')
+    return t('placeholder.default')
+  })()
+  const placeholderText = placeholder ?? ownPlaceholder
 
   return (
     <div className={clsx(css.root, variant === 'hero' && css.hero)}>

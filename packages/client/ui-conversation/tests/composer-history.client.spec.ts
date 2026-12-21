@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { MutableSessionEventSource } from '@deepseek-ai/dsh-api-session-controller/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { DEFAULT_ENTER_CHORDS } from '../src/submission-settings.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
@@ -249,7 +250,8 @@ describe('loaded prompt recall', () => {
     onTestFinished(() => { shell.editor.setRootElement(null); root.remove() })
     shell.editor.setRootElement(root)
     onTestFinished(registerComposerKeymap(shell.editor, {
-      arbitrate: () => 'pass', space: () => false, dismissPopup: () => {}, recallHistory: direction => shell.recallHistory(direction),
+      arbitrate: () => 'pass', enterChords: () => DEFAULT_ENTER_CHORDS, space: () => false, dismissPopup: () => {},
+      recallHistory: direction => shell.recallHistory(direction),
       canSubmit: () => true, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
     }))
     window.getSelection()?.collapse(root.firstElementChild ?? root, 0)
@@ -289,7 +291,7 @@ describe('history arrow routing', () => {
     const recallHistory = vi.fn<(direction: 'older' | 'newer') => boolean>(() => true)
     const arbitrate = vi.fn((): 'consumed' | 'pass' => 'pass')
     onTestFinished(registerComposerKeymap(editor, {
-      arbitrate, space: () => false, dismissPopup: () => {}, recallHistory,
+      arbitrate, enterChords: () => DEFAULT_ENTER_CHORDS, space: () => false, dismissPopup: () => {}, recallHistory,
       canSubmit: () => true, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
     }))
     editor.update(() => {
@@ -391,7 +393,7 @@ describe('history arrow routing', () => {
     const editor = createEditor({ namespace: 'detached', onError: (error) => { throw error } })
     const recallHistory = vi.fn(() => true)
     onTestFinished(registerComposerKeymap(editor, {
-      arbitrate: () => 'pass', space: () => false, dismissPopup: () => {}, recallHistory,
+      arbitrate: () => 'pass', enterChords: () => DEFAULT_ENTER_CHORDS, space: () => false, dismissPopup: () => {}, recallHistory,
       canSubmit: () => true, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
     }))
     editor.update(() => { $getRoot().append($createParagraphNode()) }, { discrete: true })
@@ -417,6 +419,7 @@ describe('history arrow routing', () => {
       onTestFinished(installDraftKeymap(editor, shell, {
         current: {
           ...gate, canSteerQueue: false, running: false, steeringAvailable: false, busyEnter: 'queue',
+          enterChords: DEFAULT_ENTER_CHORDS,
           intakeFiles: () => {}, uploadsPending: false, uploadsHeldText: '', showToast: () => {}, canAcceptDrop: false,
         },
       }))

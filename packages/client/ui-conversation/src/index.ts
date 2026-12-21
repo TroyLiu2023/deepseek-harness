@@ -4,13 +4,14 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ConversationConfig } from './types.ts'
-import { BUSY_ENTER_FIELD } from './submission-settings.ts'
+import { BUSY_ENTER_FIELD, ENTER_CHORDS_FIELD } from './submission-settings.ts'
 
 import { ConversationSettingsFields } from './submission-settings.ts'
 
 export {
   BUSY_ENTER_BEHAVIORS, BUSY_ENTER_FIELD, CONVERSATION_SETTINGS_NAMESPACE,
   DEFAULT_BUSY_ENTER_BEHAVIOR, type BusyEnterBehavior, type ConversationSettings,
+  type EnterChord, type EnterChords,
 } from './submission-settings.ts'
 
 /** Live preferences; the browser receives every field through its synced Config. */
@@ -19,6 +20,7 @@ export type Config = ConversationConfig
 /** Live preferences projected to the browser. */
 export const Config = z.object({
   [BUSY_ENTER_FIELD]: ConversationSettingsFields[BUSY_ENTER_FIELD].volatile(),
+  [ENTER_CHORDS_FIELD]: ConversationSettingsFields[ENTER_CHORDS_FIELD].volatile(),
   maxConcurrentFileUploads: z.natural().min(1).default(2).volatile(),
 })
 

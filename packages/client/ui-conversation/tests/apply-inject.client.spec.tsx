@@ -5,6 +5,7 @@ import { render, cleanup } from '@testing-library/react'
 import { $getRoot, $isTextNode, PASTE_COMMAND } from 'lexical'
 import { createUserTextFixture } from './user-text-component-fixture.client.tsx'
 import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
+import { DEFAULT_ENTER_CHORDS } from '../src/submission-settings.ts'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { CommandContribution, CommandUiContract } from '@deepseek-ai/dsh-client-ui-commands/client'
@@ -647,7 +648,7 @@ describe('Conversation inject API', () => {
       text.select(0, 2)
     }, { discrete: true })
     const off = registerComposerKeymap(editor, {
-      arbitrate: () => 'pass', space: () => false, dismissPopup: () => {}, recallHistory: () => false,
+      arbitrate: () => 'pass', enterChords: () => DEFAULT_ENTER_CHORDS, space: () => false, dismissPopup: () => {}, recallHistory: () => false,
       canSubmit: () => true, submit: () => {}, pasteText: (text) => { composer.keyboard!.paste(text) },
       intakeFiles: (files, directories) => { expect(composer.addFiles?.(files, directories)).toBeNull() },
     })

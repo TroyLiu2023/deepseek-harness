@@ -2,21 +2,49 @@
 import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { describe, expect, it, vi } from 'vitest'
+import { act } from '@testing-library/react'
 import {
   SlotTestRuntime, stubConfigForm, usePinnedBrowserLanguages,
 } from '@deepseek-ai/dsh-client-test-runtime'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ShortcutBinding, ShortcutFixedCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { apply, inject, type ConversationShellInjected, type ViewTab } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { EnterChordsRowInjected } from '../src/client/settings/EnterChordsRow.tsx'
 
 usePinnedBrowserLanguages('zh-CN')
 
 const SID = 'session-1' as SessionId
 
+const ENTER_ROW_IDS = ['fixed.send', 'fixed.newline', 'fixed.complementary']
+
+/**
+ * Shortcuts service double that records the fixed rows and names a chord by
+ * its modifiers. The fixed-input observer keeps the plugin's shortcuts scope
+ * running; a missing member fails that scope and rolls its rows back.
+ */
+function fakeShortcuts() {
+  const registered: ShortcutFixedCommand[] = []
+  return {
+    registered,
+    service: {
+      catalog: createSnapshotStore([]),
+      stopSequenceMs: 500,
+      observeFixedInput: () => () => {},
+      describeBinding: (binding: ShortcutBinding) => ({ keys: [...binding.modifiers, binding.code] }),
+      registerFixed: (command: ShortcutFixedCommand) => {
+        registered.push(command)
+        return () => { registered.splice(registered.indexOf(command), 1) }
+      },
+    },
+  }
+}
+
 async function bench(options: { declareConversation?: boolean } = {}) {
   const runtime = await SlotTestRuntime.create()
   const developerTools = createSnapshotStore(true)
+  const shortcuts = fakeShortcuts()
   runtime.ctx.provide('uiWorkspace', {
     openWorkspace: vi.fn(async (_workspaceId: unknown, beforeOpen: (id: SessionId) => void) => {
       beforeOpen(SID)
@@ -27,7 +55,7 @@ async function bench(options: { declareConversation?: boolean } = {}) {
   const locale = new LocaleRuntime(runtime.ctx)
   runtime.ctx.provide('locale', locale)
   runtime.slots.installLocale(locale)
-  runtime.ctx.provide('shortcuts', { catalog: createSnapshotStore([]) })
+  runtime.ctx.provide('shortcuts', shortcuts.service)
   await runtime.mount({ inject: [...injectMenus], apply: applyMenus }, syncedConfig({ resolutionTimeoutMs: 1000 }))
   if (options.declareConversation !== false) {
     await runtime.root.declare({
@@ -37,7 +65,7 @@ async function bench(options: { declareConversation?: boolean } = {}) {
   }
   const feature = await runtime.mount({ inject: [...inject], apply }, syncedConfig({ busyEnter: 'queue', maxConcurrentFileUploads: 2 }))
   if (options.declareConversation !== false) runtime.renderRoot()
-  return { runtime, feature, developerTools }
+  return { runtime, feature, developerTools, shortcuts }
 }
 
 function entry(
@@ -135,8 +163,33 @@ describe('target-neutral Conversation apply wiring', () => {
     expect(b.runtime.slots.spec('conversation.composer'))
       .toEqual({ kind: 'chain', scope: 'session' })
     expect(b.runtime.slots.entries('settings.general.group.interaction.item').map(row => row.options.id))
-      .toEqual(['composer-enter'])
+      .toEqual(['composer-enter', 'composer-enter-chords'])
     await b.runtime.dispose()
+  })
+
+  it('registers the Enter reference rows from the live chord assignment', async () => {
+    const b = await bench()
+    const chordKeys = (): unknown => Object.fromEntries(b.shortcuts.registered
+      .filter(command => ENTER_ROW_IDS.includes(command.id))
+      .map(command => [command.id, command.keys]))
+    await vi.waitFor(() => { expect(chordKeys()).toEqual({
+      'fixed.send': ['Enter'], 'fixed.newline': ['shift', 'Enter'], 'fixed.complementary': ['primary', 'Enter'],
+    }) })
+    expect(b.shortcuts.registered.find(command => command.id === 'fixed.send')?.label()).toBe('发送消息')
+
+    const inject = b.runtime.slots.entries('settings.general.group.interaction.item')[1]?.inject
+    if (inject === undefined) throw new Error('the chord assignment row is not registered')
+    const { setEnterChord } = inject() as { setEnterChord: EnterChordsRowInjected['setEnterChord'] }
+    act(() => { setEnterChord('send', 'primary-enter') })
+    // Complementary held Cmd/Ctrl+Enter, so it takes the Enter the send action gave up.
+    await vi.waitFor(() => {
+      expect(chordKeys()).toEqual({
+        'fixed.send': ['primary', 'Enter'], 'fixed.newline': ['shift', 'Enter'], 'fixed.complementary': ['Enter'],
+      })
+    })
+    await b.feature.dispose()
+    expect(b.shortcuts.registered.map(command => command.id)).not.toContain('fixed.send')
+    expect(b.shortcuts.registered.map(command => command.id)).not.toContain('fixed.complementary')
   })
 
   it('binds a cached locale-aware View roster only to its shell entries', async () => {

@@ -39,8 +39,20 @@
     - switch "Enable new file preview"
   - region "Interaction and shortcuts":
     - heading "Interaction and shortcuts" [level=3]
-    - text: Send behavior while busy What Enter and the Send button do while the agent is running; Cmd/Ctrl+Enter uses the other behavior
+    - text: Send behavior while busy What the send key and the Send button do while the agent is running; the complementary key uses the other behavior
     - button "Queue"
+    - group "Send key scheme":
+      - text: Send key scheme The keys for sending, line breaks, and the complementary action; choosing a key already in use swaps the two
+      - list:
+        - listitem:
+          - text: Send message
+          - button "Send message Enter": Enter
+        - listitem:
+          - text: New line
+          - button "New line Shift+Enter": Shift+Enter
+        - listitem:
+          - text: Use the complementary Queue / Steer action
+          - button "Use the complementary Queue / Steer action Cmd/Ctrl+Enter": Cmd/Ctrl+Enter
     - text: Keyboard shortcuts
     - paragraph: View and edit available shortcuts and input actions
     - button "Edit shortcuts"

@@ -39,6 +39,7 @@ import { InputBar } from '../src/client/skeleton/InputBar.tsx'
 import type { InputBarProps } from '../src/client/skeleton/InputBar.tsx'
 import { en, zh } from '../src/client/locales.ts'
 import { createComposerFileIntake } from '../src/client/input/file-intake.ts'
+import { DEFAULT_ENTER_CHORDS, type EnterChords } from '../src/submission-settings.ts'
 
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
 const useResource = (() => ({ status: 'none' as const, value: undefined, failure: undefined })) as GlobalStandardProps['useResource']
@@ -117,6 +118,7 @@ interface BenchOptions {
   addFiles?: (files: readonly File[], directories?: ReadonlySet<File>) => string | null
   commandMenuOpen?: boolean
   busyEnter?: 'queue' | 'steer'
+  enterChords?: EnterChords
   toggleCommandMenu?: (selection: { start: number; end: number }) => void
   /** The page's `useMobile` answer (absent = a desktop device). */
   mobile?: boolean
@@ -173,6 +175,7 @@ function bench(over?: BenchOptions) {
   const removeAttachment = vi.fn((id: DraftAttachmentId) => { shell.removeAttachment(id) })
   const menuLauncher = createSnapshotStore<string | null>(over?.commandMenuOpen === true ? 'command' : null)
   const busyEnter = createSnapshotStore<'queue' | 'steer'>(over?.busyEnter ?? 'queue')
+  const enterChords = createSnapshotStore<EnterChords>(over?.enterChords ?? DEFAULT_ENTER_CHORDS)
   const stopShortcut = createSnapshotStore<readonly string[]>(['Esc', 'Esc'])
   const slotCalls: { key: string; owner: unknown }[] = []
   const renderSlot = ((key: string, owner: object) => {
@@ -229,6 +232,7 @@ function bench(over?: BenchOptions) {
     }),
     toggleCommandMenu: over?.toggleCommandMenu ?? vi.fn(),
     useBusyEnter: bindSnapshotSelector(busyEnter),
+    useEnterChords: bindSnapshotSelector(enterChords),
     retry,
     useStopShortcut: bindSnapshotSelector(stopShortcut),
     useNotices: bindSnapshotSelector(shell.notices),
@@ -279,7 +283,7 @@ function bench(over?: BenchOptions) {
   const interruptButton = view.container.querySelector<HTMLButtonElement>('button[aria-label="停止生成"]')
   return {
     view, textarea, button, interruptButton, props, sink, shell, wiring: shell, session, stop, removeAttachment, slotCalls,
-    menuLauncher, busyEnter, stopShortcut, retry,
+    menuLauncher, busyEnter, enterChords, stopShortcut, retry,
     steerQueue: over?.steerQueue,
     get placeholder() { return placeholderOf(view.container) },
     get inputDisabled() { return textarea.getAttribute('aria-disabled') === 'true' },
@@ -513,7 +517,12 @@ describe('composer placeholder visibility', () => {
       text: 'Select a model',
     },
     { state: 'unavailable Session', options: { disabled: true }, text: zh['placeholder.unavailable'] },
-    { state: 'queued messages', options: { running: true, queue: [row('pending')] }, text: zh['placeholder.steerQueue'] },
+    {
+      state: 'queued messages',
+      options: { running: true, queue: [row('pending')] },
+      // The steer hint names the complementary chord of the default assignment.
+      text: 'Cmd/Ctrl+Enter 插话发送全部排队消息',
+    },
   ])('keeps the $state guidance when a plugin supplies a hint', ({ options, text, name }) => {
     const { view, textarea } = bench({ ...options, renderSlotChain: reviewHint })
     expect(view.container.querySelector('[data-composer-placeholder]')?.textContent).toBe(text)
@@ -977,6 +986,55 @@ describe('Enter semantics', () => {
     fireEvent.compositionStart(textarea)
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })
     expect(sink).not.toHaveBeenCalled() // and not preventDefault'd: native newline
+  })
+
+  describe('Enter chord assignment', () => {
+    // Cmd/Ctrl+Enter sends, Enter breaks the line, Shift+Enter complements.
+    const SWAPPED: EnterChords = { send: 'primary-enter', newline: 'enter', complementary: 'shift-enter' }
+
+    it('gives each Enter chord the action the assignment names', () => {
+      const { textarea, sink } = bench({ draft: 'hello', enterChords: SWAPPED })
+      // Enter is the newline chord here: the keymap leaves it to the editor.
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+      expect(sink).not.toHaveBeenCalled()
+      fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+      expect(sink).toHaveBeenCalledWith('hello', [], 'queue', expect.any(AbortSignal), expect.any(Function))
+    })
+
+    it('submits with the other busy delivery mode on the complementary chord', () => {
+      const { textarea, sink } = bench({ running: true, draft: 'steer please', enterChords: SWAPPED, steerQueue: vi.fn() })
+      fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })
+      expect(sink).toHaveBeenCalledWith('steer please', [], 'steer', expect.any(AbortSignal), expect.any(Function))
+    })
+
+    it('steers the whole queue from an empty draft on the complementary chord', () => {
+      const steerQueue = vi.fn()
+      const { textarea, sink } = bench({ running: true, queue: [row('q-1')], steerQueue, enterChords: SWAPPED })
+      fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: true })
+      expect(steerQueue).toHaveBeenCalledTimes(1)
+      expect(sink).not.toHaveBeenCalled()
+    })
+
+    it('names the complementary chord in the steer placeholder', () => {
+      const { placeholder } = bench({ running: true, queue: [row('q-1')], steerQueue: vi.fn(), enterChords: SWAPPED })
+      expect(placeholder).toBe('Shift+Enter 插话发送全部排队消息')
+    })
+
+    it('keeps an IME Enter for the candidate pick when Enter is the newline chord', () => {
+      const { textarea, sink, shell } = bench({ draft: 'hello', enterChords: SWAPPED })
+      fireEvent.compositionStart(textarea)
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+      // Neither a submission nor a line break: the browser owns the gesture.
+      expect(sink).not.toHaveBeenCalled()
+      expect(shell.snapshot.draft).toBe('hello')
+    })
+
+    it('reads the live assignment on every keydown', () => {
+      const b = bench({ draft: 'hello' })
+      act(() => { b.enterChords.set(SWAPPED) })
+      fireEvent.keyDown(b.textarea, { key: 'Enter' })
+      expect(b.sink).not.toHaveBeenCalled()
+    })
   })
 
   it('Ctrl/Meta+Enter sends normally while idle and steers while running', () => {

@@ -7,10 +7,14 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { fireEvent } from '@testing-library/react'
 import type { LexicalEditor } from 'lexical'
-import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, createEditor } from 'lexical'
+import {
+  $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, COMMAND_PRIORITY_HIGH, createEditor,
+  KEY_ENTER_COMMAND,
+} from 'lexical'
 import { registerPlainText } from '@lexical/plain-text'
 import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
 import { $createQuoteNode, QuoteNode } from '../src/client/input/editor/QuoteNode.tsx'
+import { DEFAULT_ENTER_CHORDS, type EnterChords } from '../src/submission-settings.ts'
 
 describe('keymap keydown routing', () => {
   it('clears composition presentation on root swaps and unregisters pending callbacks', async () => {
@@ -26,7 +30,7 @@ describe('keymap keydown routing', () => {
     editor.setRootElement(first)
     const unregister = registerComposerKeymap(editor, {
       arbitrate: () => 'pass', space: () => false, dismissPopup: () => {}, recallHistory: () => false,
-      canSubmit: () => false, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
+      enterChords: () => DEFAULT_ENTER_CHORDS, canSubmit: () => false, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
     })
     onTestFinished(unregister)
     fireEvent.compositionStart(first)
@@ -56,6 +60,7 @@ describe('keymap keydown routing', () => {
     const submit = vi.fn()
     registerComposerKeymap(editor, {
       arbitrate: () => 'pass',
+      enterChords: () => DEFAULT_ENTER_CHORDS,
       space: () => false,
       dismissPopup: () => {}, recallHistory: () => false,
       canSubmit: () => true,
@@ -67,6 +72,85 @@ describe('keymap keydown routing', () => {
     expect(submit).toHaveBeenCalledWith(false)
     fireEvent.keyDown(root, { key: 'Enter', metaKey: true })
     expect(submit).toHaveBeenCalledWith(true)
+  })
+
+  describe('Enter chord assignment', () => {
+    // Cmd/Ctrl+Enter sends, Enter breaks the line, Shift+Enter complements.
+    const SWAPPED: EnterChords = { send: 'primary-enter', newline: 'enter', complementary: 'shift-enter' }
+
+    // `declined` is a listener below the keymap's priority: it runs only when
+    // the keymap leaves the chord to the editor's own Enter handling.
+    function assignedBench(layout: EnterChords) {
+      const editor = createEditor({ namespace: 'enter-chords', onError: (error) => { throw error } })
+      const root = document.createElement('div')
+      root.contentEditable = 'true'
+      document.body.appendChild(root)
+      onTestFinished(() => { editor.setRootElement(null); root.remove() })
+      editor.setRootElement(root)
+      onTestFinished(registerPlainText(editor))
+      const submit = vi.fn()
+      const arbitrate = vi.fn<(key: string, composing: boolean) => 'consumed' | 'pick-highlighted' | 'pass'>(() => 'pass')
+      const declined = vi.fn()
+      onTestFinished(registerComposerKeymap(editor, {
+        arbitrate, enterChords: () => layout, space: () => false, dismissPopup: () => {}, recallHistory: () => false,
+        canSubmit: () => true, submit, intakeFiles: () => {}, pasteText: () => {},
+      }))
+      onTestFinished(editor.registerCommand(KEY_ENTER_COMMAND, (event) => { declined(event?.defaultPrevented); return false },
+        COMMAND_PRIORITY_HIGH))
+      editor.update(() => {
+        const paragraph = $createParagraphNode().append($createTextNode('unsent draft'))
+        $getRoot().append(paragraph)
+        paragraph.selectEnd()
+      }, { discrete: true })
+      return { editor, root, submit, arbitrate, declined }
+    }
+
+    it('gives each Enter chord the action the assignment names', () => {
+      const { root, submit, declined } = assignedBench(SWAPPED)
+      // Enter is the newline chord: the keymap declines it without preventing
+      // the default, so the editor's own Enter handling breaks the line.
+      fireEvent.keyDown(root, { key: 'Enter' })
+      expect(submit).not.toHaveBeenCalled()
+      expect(declined).toHaveBeenCalledExactlyOnceWith(false)
+      fireEvent.keyDown(root, { key: 'Enter', shiftKey: true })
+      expect(submit).toHaveBeenLastCalledWith(true)
+      fireEvent.keyDown(root, { key: 'Enter', ctrlKey: true })
+      expect(submit).toHaveBeenLastCalledWith(false)
+      fireEvent.keyDown(root, { key: 'Enter', metaKey: true })
+      expect(submit).toHaveBeenLastCalledWith(false)
+      // A submitting chord never reaches the editor's own Enter handling.
+      expect(declined).toHaveBeenCalledOnce()
+    })
+
+    it('keeps the default chord meanings under the default assignment', () => {
+      const { root, submit, declined } = assignedBench(DEFAULT_ENTER_CHORDS)
+      fireEvent.keyDown(root, { key: 'Enter' })
+      expect(submit).toHaveBeenLastCalledWith(false)
+      fireEvent.keyDown(root, { key: 'Enter', shiftKey: true })
+      expect(submit).toHaveBeenCalledOnce()
+      expect(declined).toHaveBeenCalledExactlyOnceWith(false)
+      fireEvent.keyDown(root, { key: 'Enter', ctrlKey: true })
+      expect(submit).toHaveBeenLastCalledWith(true)
+      expect(submit).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps an IME Enter for the candidate pick when Enter is the newline chord', () => {
+      const { root, submit, declined } = assignedBench(SWAPPED)
+      fireEvent.compositionStart(root)
+      fireEvent.keyDown(root, { key: 'Enter' })
+      // Neither submitted nor declined to a line break: the browser owns the gesture.
+      expect(submit).not.toHaveBeenCalled()
+      expect(declined).not.toHaveBeenCalled()
+    })
+
+    it('lets an open menu claim Enter before a newline chord breaks the line', () => {
+      const { root, submit, arbitrate, declined } = assignedBench(SWAPPED)
+      arbitrate.mockReturnValueOnce('consumed')
+      expect(fireEvent.keyDown(root, { key: 'Enter' })).toBe(false) // consumed: the keymap prevented the default
+      expect(arbitrate).toHaveBeenCalledWith('enter', false)
+      expect(submit).not.toHaveBeenCalled()
+      expect(declined).not.toHaveBeenCalled()
+    })
   })
 
   it.each([
@@ -88,8 +172,8 @@ describe('keymap keydown routing', () => {
     const submit = vi.fn()
     const arbitrate = vi.fn(() => 'pass' as const)
     onTestFinished(registerComposerKeymap(editor, {
-      arbitrate, space: () => false, dismissPopup: () => {}, recallHistory: () => false, canSubmit: () => true,
-      submit, intakeFiles: () => {}, pasteText: () => {},
+      arbitrate, enterChords: () => DEFAULT_ENTER_CHORDS, space: () => false, dismissPopup: () => {}, recallHistory: () => false,
+      canSubmit: () => true, submit, intakeFiles: () => {}, pasteText: () => {},
     }))
     editor.update(() => {
       const paragraph = $createParagraphNode().append($createTextNode('unsent draft'))
@@ -124,6 +208,7 @@ describe('keymap keydown routing', () => {
       .mockReturnValue('pass')
     registerComposerKeymap(editor, {
       arbitrate,
+      enterChords: () => DEFAULT_ENTER_CHORDS,
       space: () => false,
       dismissPopup: () => {}, recallHistory: () => false,
       canSubmit: () => true,
@@ -164,8 +249,8 @@ describe('keymap keydown routing', () => {
       editor.setRootElement(root)
       onTestFinished(registerPlainText(editor))
       onTestFinished(registerComposerKeymap(editor, {
-        arbitrate: () => 'pass', space: () => false, dismissPopup: () => {}, recallHistory: () => false, canSubmit: () => true,
-        submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
+        arbitrate: () => 'pass', enterChords: () => DEFAULT_ENTER_CHORDS, space: () => false, dismissPopup: () => {}, recallHistory: () => false,
+        canSubmit: () => true, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
       }))
       return { editor, root, modify }
     }

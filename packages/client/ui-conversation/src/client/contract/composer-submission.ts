@@ -1,6 +1,6 @@
 /** Composer submission vocabulary shared by the input and settings domains. */
 
-import type { BusyEnterBehavior } from '../../submission-settings.ts'
+import type { BusyEnterBehavior, EnterChord } from '../../submission-settings.ts'
 
 export type { BusyEnterBehavior } from '../../submission-settings.ts'
 
@@ -9,6 +9,13 @@ export type InputSubmitMode = BusyEnterBehavior
 
 /** Keyboard gesture whose delivery mode the submission policy resolves. */
 export type ComposerSubmitGesture = 'enter' | 'accelerated'
+
+/** Locale key naming each Enter chord in user-facing copy. */
+export const ENTER_CHORD_LABEL_KEYS: Readonly<Record<EnterChord, 'chord.enter' | 'chord.shift-enter' | 'chord.primary-enter'>> = {
+  enter: 'chord.enter',
+  'shift-enter': 'chord.shift-enter',
+  'primary-enter': 'chord.primary-enter',
+}
 
 /** Session facts captured when a message submission starts, before asynchronous command arbitration. */
 export interface MessageSubmissionState {

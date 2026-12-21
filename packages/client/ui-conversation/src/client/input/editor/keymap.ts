@@ -1,11 +1,12 @@
 /**
  * Composer keymap over the Lexical command layer: menu arbitration
  * (arrows/escape/enter), prompt recall on draft-end arrows, space
- * adjudication, the Enter submit gesture, and paste routing. Registered at
- * CRITICAL priority so it decides before @lexical/plain-text's own
- * Enter/paste defaults; a handler returning false falls through to those
- * defaults (Shift+Enter's line break, ordinary spaces, text paste the bar
- * routes itself).
+ * adjudication, the Enter chords, and paste routing. Each Enter chord takes
+ * the composer action the live assignment gives it. Registered at CRITICAL
+ * priority so it decides before @lexical/plain-text's own Enter/paste
+ * defaults; a handler returning false falls through to those defaults (the
+ * newline chord's line break, ordinary spaces, text paste the bar routes
+ * itself).
  *
  * IME guard: a composition-closing Enter/Space must not submit or adjudicate.
  * KeyboardEvent.isComposing covers most engines; Safari delivers the closing
@@ -24,6 +25,7 @@ import {
 } from 'lexical'
 import { mergeRegister } from '@lexical/utils'
 import type { ArbitrateKey, ArbitrateOutcome } from '../../contract/draft-editor.ts'
+import { enterChordAction, type EnterChord, type EnterChords } from '../../../submission-settings.ts'
 import { clipboardFiles } from '../file-intake.ts'
 import { $composerLayout, $detectOffsetOfPoint } from './projection.ts'
 import { $isQuoteNode } from './QuoteNode.tsx'
@@ -38,9 +40,11 @@ export interface ComposerKeymapHandlers {
   dismissPopup(): void
   /** Replace the draft with an adjacent recalled prompt when recall applies; true = the arrow is consumed. */
   recallHistory(direction: 'older' | 'newer'): boolean
-  /** Whether Enter may submit right now (locked/busy states refuse). */
+  /** Live assignment of the Enter chords to composer actions. */
+  enterChords(): EnterChords
+  /** Whether a submitting Enter chord may submit right now (locked/busy states refuse). */
   canSubmit(): boolean
-  /** Plain Enter submits; exactly Ctrl+Enter or Cmd+Enter selects accelerated delivery. */
+  /** The send chord submits; the complementary chord selects accelerated delivery. */
   submit(accelerated: boolean): void
   /**
    * Pasted files with directory metadata supplied by the clipboard entry API.
@@ -57,6 +61,13 @@ function isComposingEvent(event: KeyboardEvent, recentlyComposing: () => boolean
   // keyCode 229 is the legacy IME-composition signal engines emit without isComposing.
   // oxlint-disable-next-line typescript/no-deprecated
   return event.isComposing || event.keyCode === 229 || recentlyComposing()
+}
+
+/** The composer chord an Enter keydown names; a command without a DOM event is plain Enter. */
+function enterChordOf(event: KeyboardEvent | null): EnterChord {
+  if (event?.shiftKey === true) return 'shift-enter'
+  if (event?.ctrlKey === true || event?.metaKey === true) return 'primary-enter'
+  return 'enter'
 }
 
 function isApplePlatform(): boolean {
@@ -320,23 +331,26 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
       // the DOM event that application shortcuts need.
       if (event !== null && (event.altKey || event.getModifierState('AltGraph')
         || (event.ctrlKey && event.metaKey) || (event.shiftKey && (event.ctrlKey || event.metaKey)))) return true
+      const chord = enterChordOf(event)
+      const action = enterChordAction(handlers.enterChords(), chord)
       // Plain Shift+Enter keeps its native line break, including during composition.
-      if (event?.shiftKey === true) return false
+      if (chord === 'shift-enter' && action === 'newline') return false
       if (event !== null && isComposingEvent(event, recentlyComposing)) {
         // The IME consumes this Enter (candidate pick); neither submit nor
         // break the line. No preventDefault: the browser owns the gesture.
         return true
       }
       // Menu-open Enter picks the highlight through arbitration; a
-      // no-highlight menu passes down to the submit gesture.
+      // no-highlight menu passes down to the chord's own action.
       if (handlers.arbitrate('enter', false) !== 'pass') {
         event?.preventDefault()
         return true
       }
+      if (action === 'newline') return false
       event?.preventDefault()
       if (event?.repeat === true) return true // held-down Enter must not machine-gun sends
       if (!handlers.canSubmit()) return true
-      handlers.submit(event?.ctrlKey === true || event?.metaKey === true)
+      handlers.submit(action === 'complementary')
       return true
     }, COMMAND_PRIORITY_CRITICAL),
     editor.registerCommand(PASTE_COMMAND, (event) => {

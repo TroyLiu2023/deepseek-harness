@@ -4,6 +4,7 @@ import { stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
 import {
   ComposerSubmissionPolicy, DEFAULT_BUSY_ENTER_BEHAVIOR, resolveSubmitMode,
 } from '../src/client/input/submission-policy.ts'
+import { DEFAULT_ENTER_CHORDS, ENTER_CHORD_LAYOUTS } from '../src/submission-settings.ts'
 import type { ConversationSettings } from '../src/submission-settings.ts'
 
 describe('resolveSubmitMode', () => {
@@ -57,18 +58,56 @@ describe('ComposerSubmissionPolicy', () => {
   it('adopts a Host preference without writing it back and leaves an identical write untouched', () => {
     const host = stubConfigForm<ConversationSettings>()
     const policy = new ComposerSubmissionPolicy(host.scope)
-    host.publish({ status: 'ready', value: { busyEnter: 'steer' }, revision: 1, writable: true })
+    host.publish({ status: 'ready', value: { busyEnter: 'steer', enterChords: DEFAULT_ENTER_CHORDS }, revision: 1, writable: true })
     expect(policy.busyEnter.getSnapshot()).toBe('steer')
     policy.setBusyEnter('steer')
     expect(host.set).not.toHaveBeenCalled()
-    host.publish({ value: { busyEnter: 'steer' }, revision: 2 })
+    host.publish({ value: { busyEnter: 'steer', enterChords: DEFAULT_ENTER_CHORDS }, revision: 2 })
     expect(policy.busyEnter.getSnapshot()).toBe('steer')
   })
 
   it('adopts a section already standing at construction', () => {
     const host = stubConfigForm<ConversationSettings>()
-    host.publish({ status: 'ready', value: { busyEnter: 'steer' }, revision: 1, writable: true })
+    host.publish({ status: 'ready', value: { busyEnter: 'steer', enterChords: DEFAULT_ENTER_CHORDS }, revision: 1, writable: true })
     const policy = new ComposerSubmissionPolicy(host.scope)
     expect(policy.busyEnter.getSnapshot()).toBe('steer')
+  })
+
+  it('swaps the chord of the action that held the picked one and writes after publishing', () => {
+    const host = stubConfigForm<ConversationSettings>()
+    const policy = new ComposerSubmissionPolicy(host.scope)
+    const changed = vi.fn()
+    policy.enterChords.subscribe(changed)
+    expect(policy.enterChords.getSnapshot()).toBe(DEFAULT_ENTER_CHORDS)
+
+    // Complementary held Cmd/Ctrl+Enter, so it takes the Enter the send action gave up.
+    policy.setEnterChord('send', 'primary-enter')
+    expect(policy.enterChords.getSnapshot()).toEqual({ send: 'primary-enter', newline: 'shift-enter', complementary: 'enter' })
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(host.set).toHaveBeenCalledWith('enterChords', { send: 'primary-enter', newline: 'shift-enter', complementary: 'enter' })
+  })
+
+  it('leaves the assignment and the Host untouched when the action already holds the chord', () => {
+    const host = stubConfigForm<ConversationSettings>()
+    const policy = new ComposerSubmissionPolicy(host.scope)
+    const before = policy.enterChords.getSnapshot()
+    policy.setEnterChord('newline', 'shift-enter')
+    expect(policy.enterChords.getSnapshot()).toBe(before)
+    expect(host.set).not.toHaveBeenCalled()
+  })
+
+  it('adopts a Host assignment as its shared object and keeps that identity across an equal republish', () => {
+    const host = stubConfigForm<ConversationSettings>()
+    const policy = new ComposerSubmissionPolicy(host.scope)
+    host.publish({ status: 'ready', value: { busyEnter: 'queue', enterChords: ENTER_CHORD_LAYOUTS[2] }, revision: 1, writable: true })
+    const adopted = policy.enterChords.getSnapshot()
+    expect(adopted).toBe(ENTER_CHORD_LAYOUTS[2])
+
+    const changed = vi.fn()
+    policy.enterChords.subscribe(changed)
+    host.publish({ value: { busyEnter: 'queue', enterChords: { ...ENTER_CHORD_LAYOUTS[2] } }, revision: 2 })
+    expect(policy.enterChords.getSnapshot()).toBe(adopted)
+    expect(changed).not.toHaveBeenCalled()
+    expect(host.set).not.toHaveBeenCalled()
   })
 })

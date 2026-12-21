@@ -13,7 +13,7 @@ export interface EnterBehaviorRowInjected {
     /** Persisted busy-state preference bound as useBusyEnter. */
     busyEnter: SnapshotStore<BusyEnterBehavior>
   }
-  /** Change the busy-state plain-Enter behavior. */
+  /** Change the busy-state send-key behavior. */
   setBusyEnter: (behavior: BusyEnterBehavior) => void
 }
 

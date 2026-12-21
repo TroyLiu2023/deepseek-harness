@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { ShortcutCommandId, ShortcutFixedCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
+import type { ShortcutBinding, ShortcutCommandId, ShortcutFixedCommand } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { UiConversation } from './conversation/assembly.ts'
 import { UserText, PlainUserText, SessionReference } from './user-text/UserText.tsx'
 import { sessionReferenceRule } from './user-text/session-reference-rule.ts'
@@ -41,6 +41,8 @@ import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
 import { queueDockEntry } from './queue/QueueDock.tsx'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
+import { EnterChordsRow } from './settings/EnterChordsRow.tsx'
+import type { EnterChordsRowInjected } from './settings/EnterChordsRow.tsx'
 import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationContent } from './skeleton/ConversationContent.tsx'
 import { ConversationPanel } from './skeleton/ConversationPanel.tsx'
@@ -52,7 +54,9 @@ import { installStopShortcut } from './stop-shortcut.ts'
 import { TRAJECTORY_VIEW_ID, resolveActiveView } from './view-selection.ts'
 import { createViewPins } from './view-pins.ts'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type ConversationKey } from './locales.ts'
-import { CONVERSATION_SETTINGS_NAMESPACE, type ConversationSettings } from '../submission-settings.ts'
+import {
+  CONVERSATION_SETTINGS_NAMESPACE, type ConversationSettings, type EnterChord, type EnterChords,
+} from '../submission-settings.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -95,6 +99,19 @@ const EMPTY_FILE_UPLOADS: DraftFileUploads = {}
 const ABSENT_FILE_UPLOADS = {
   getSnapshot: () => EMPTY_FILE_UPLOADS,
   subscribe: () => () => {},
+}
+
+/** Physical combinations behind each Enter chord; the primary chord reserves Control and Meta on every platform. */
+const ENTER_CHORD_FIXED: Readonly<Record<EnterChord, {
+  readonly presented: ShortcutBinding
+  readonly reserved: readonly [ShortcutBinding, ...ShortcutBinding[]]
+}>> = {
+  enter: { presented: { code: 'Enter', modifiers: [] }, reserved: [{ code: 'Enter', modifiers: [] }] },
+  'shift-enter': { presented: { code: 'Enter', modifiers: ['shift'] }, reserved: [{ code: 'Enter', modifiers: ['shift'] }] },
+  'primary-enter': {
+    presented: { code: 'Enter', modifiers: ['primary'] },
+    reserved: [{ code: 'Enter', modifiers: ['control'] }, { code: 'Enter', modifiers: ['meta'] }],
+  },
 }
 
 /**
@@ -206,6 +223,17 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     }),
   }, EnterBehaviorRow))
 
+  ctx.slots.inject('settings.general.group.interaction.item', () => ctx.slots.register({
+    name: 'settings.general.group.interaction.item',
+    id: 'composer-enter-chords',
+    order: 1,
+    locale: NS,
+    inject: (): EnterChordsRowInjected => ({
+      hooks: { enterChords: submissionPolicy.enterChords },
+      setEnterChord: (action, chord) => { submissionPolicy.setEnterChord(action, chord) },
+    }),
+  }, EnterChordsRow))
+
   const viewTabs = (): ViewTab[] => {
     const tabs: ViewTab[] = []
     for (const entry of slots.entries('conversation.view')) {
@@ -269,15 +297,30 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   }
   const stopShortcut = createSnapshotStore<readonly string[]>([])
   ctx.inject(['shortcuts'], (scope) => {
+    // Each reference row names the chord its action holds under the live
+    // assignment and reserves that chord against editable commands. A new
+    // assignment re-registers all three rows under the same ids.
+    scope.effect(() => {
+      let registered: readonly (() => void)[] = []
+      const publish = (): void => {
+        for (const dispose of registered) dispose()
+        const layout: EnterChords = submissionPolicy.enterChords.getSnapshot()
+        const rows: readonly (readonly [string, ConversationKey, EnterChord])[] = [
+          ['fixed.send', 'input.send', layout.send],
+          ['fixed.newline', 'shortcut.newline', layout.newline],
+          ['fixed.complementary', 'shortcut.complementary', layout.complementary],
+        ]
+        registered = rows.map(([id, label, chord]) => scope.shortcuts.registerFixed({
+          id: id as ShortcutCommandId, label: () => t(label),
+          keys: scope.shortcuts.describeBinding(ENTER_CHORD_FIXED[chord].presented).keys,
+          bindings: ENTER_CHORD_FIXED[chord].reserved, group: 'input',
+        }))
+      }
+      publish()
+      const unsubscribe = submissionPolicy.enterChords.subscribe(publish)
+      return () => { unsubscribe(); for (const dispose of registered) dispose() }
+    }, 'ui-conversation: Enter chord reference rows')
     const fixedInputs: readonly ShortcutFixedCommand[] = [
-      { id: 'fixed.send' as ShortcutCommandId, label: () => t('input.send'), keys: ['Enter'],
-        bindings: [{ code: 'Enter', modifiers: [] }], group: 'input' },
-      { id: 'fixed.newline' as ShortcutCommandId, label: () => t('shortcut.newline'),
-        keys: scope.shortcuts.describeBinding({ code: 'Enter', modifiers: ['shift'] }).keys,
-        bindings: [{ code: 'Enter', modifiers: ['shift'] }], group: 'input' },
-      { id: 'fixed.complementary' as ShortcutCommandId, label: () => t('shortcut.complementary'),
-        keys: scope.shortcuts.describeBinding({ code: 'Enter', modifiers: ['primary'] }).keys,
-        bindings: [{ code: 'Enter', modifiers: ['control'] }, { code: 'Enter', modifiers: ['meta'] }], group: 'input' },
       { id: 'fixed.slash' as ShortcutCommandId, label: () => t('shortcut.slash'), keys: ['/'],
         bindings: [{ code: 'Slash', modifiers: [] }], group: 'input' },
       { id: 'fixed.mention' as ShortcutCommandId, label: () => t('shortcut.mention'), keys: ['@'],
@@ -493,6 +536,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
           hooks: {
             stopShortcut,
             busyEnter: submissionPolicy.busyEnter,
+            enterChords: submissionPolicy.enterChords,
             fileUploads: ABSENT_FILE_UPLOADS,
             notices: ABSENT_NOTICES,
             lexicon: ABSENT_LEXICON,
@@ -573,6 +617,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
         hooks: {
           stopShortcut,
           busyEnter: submissionPolicy.busyEnter,
+          enterChords: submissionPolicy.enterChords,
           fileUploads: conversation.fileUploads,
           notices: shell.notices,
           lexicon: shell.lexicon,
